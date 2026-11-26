@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #ddev-generated
 ## Description: Package the database and public files for DevPanel's "Import from Repository", commit and push them
-## Usage: devpanel-push [--dry-run] [--no-push] [--skip-db] [--skip-files] [--no-kit] [--branch <name>] [--max-mb <n>] [--old-host <host>] [--files-dir <path>] [--allow-dirty]
+## Usage: devpanel-push [--dry-run] [--no-push] [--skip-db] [--skip-files] [--no-kit] [--replace-remote] [--branch <name>] [--max-mb <n>] [--old-host <host>] [--files-dir <path>] [--allow-dirty]
 ## Example: "ddev devpanel-push --dry-run" or "ddev devpanel-push --branch main"
 
 # DevPanel imports an app's database and files from two archives committed to the repo, when
@@ -24,6 +24,7 @@ DEVPANEL_APP_LIMIT_MB=2048
 OLD_HOST=""
 FILES_DIR=""
 ALLOW_DIRTY=0
+REPLACE_REMOTE=0
 DO_KIT=1
 KIT_PATHS=()
 
@@ -49,6 +50,7 @@ while [ $# -gt 0 ]; do
     --skip-files) DO_FILES=0 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
     --no-kit) DO_KIT=0 ;;
+    --replace-remote) REPLACE_REMOTE=1 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift ;;
     --max-mb) MAX_MB="${2:?--max-mb needs a value}"; shift ;;
     --old-host) OLD_HOST="${2:?--old-host needs a value}"; shift ;;
@@ -161,6 +163,16 @@ or raise the limit with --max-mb if you really want this in git."
     fi
   done
   [ "$total_mb" -le "$DEVPANEL_APP_LIMIT_MB" ] || die "the dump is ${total_mb} MB, above DevPanel's default ${DEVPANEL_APP_LIMIT_MB} MB app limit; contact DevPanel support."
+fi
+
+# --- Replace request -------------------------------------------------------------------
+# The .devpanel kit imports into an empty database only, so an ordinary push never overwrites
+# content edited on DevPanel. A new token in the repo is the explicit request to replace it;
+# the kit backs up the current database first and remembers which token it applied.
+if [ "$REPLACE_REMOTE" = 1 ]; then
+  TOKEN="$(date -u +%Y%m%dT%H%M%SZ)-${DDEV_PROJECT:-ddev}-$RANDOM"
+  info "Requesting a replace of the DevPanel site's database and files ($TOKEN)"
+  [ "$DRY_RUN" = 1 ] || echo "$TOKEN" > "$DUMP_DIR/replace-token"
 fi
 
 # --- Commit and push --------------------------------------------------------------------
