@@ -1,0 +1,8 @@
+*.env
+kubeconfig*
+config.yml
+*.sql
+*.sql.gz
+*.tgz
+.ddev/.*
+node_modules/
