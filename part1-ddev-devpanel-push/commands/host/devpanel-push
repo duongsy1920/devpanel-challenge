@@ -200,7 +200,13 @@ fi
 # web root /var/www/html. Print the exact values instead of leaving them to guesswork.
 cat <<EOF
 
-Done. In DevPanel, deploy the app for this branch with:
+Done. If this branch's app is already deployed and the repository notifies DevPanel (the
+workflow from the app's "Webhook CD" tab), DevPanel pulls this commit and runs the .devpanel
+scripts now: $( [ "$REPLACE_REMOTE" = 1 ] \
+  && echo "they back up the site's database to .logs/ and replace its data with this dump." \
+  || echo "code and dependencies update; the site's data is kept (use --replace-remote to overwrite it)." )
+
+For a first deploy, create the app for this branch with:
   Source:        Import from Repository (Use files in .devpanel folder), or From scratch for a
                  branch other than the first one (the .devpanel scripts import into an empty DB)
   Image Version: PHP ${DDEV_PHP_VERSION:-?}   (same as DDEV; composer.lock was resolved for it)
