@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #ddev-generated
 ## Description: Package the database and public files for DevPanel's "Import from Repository", commit and push them
-## Usage: devpanel-push [--dry-run] [--no-push] [--skip-db] [--skip-files] [--branch <name>] [--max-mb <n>] [--old-host <host>] [--files-dir <path>] [--allow-dirty]
+## Usage: devpanel-push [--dry-run] [--no-push] [--skip-db] [--skip-files] [--no-kit] [--branch <name>] [--max-mb <n>] [--old-host <host>] [--files-dir <path>] [--allow-dirty]
 ## Example: "ddev devpanel-push --dry-run" or "ddev devpanel-push --branch main"
 
 # DevPanel imports an app's database and files from two archives committed to the repo, when
@@ -24,6 +24,8 @@ DEVPANEL_APP_LIMIT_MB=2048
 OLD_HOST=""
 FILES_DIR=""
 ALLOW_DIRTY=0
+DO_KIT=1
+KIT_PATHS=()
 
 die() { echo "Error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
     --skip-db) DO_DB=0 ;;
     --skip-files) DO_FILES=0 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
+    --no-kit) DO_KIT=0 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift ;;
     --max-mb) MAX_MB="${2:?--max-mb needs a value}"; shift ;;
     --old-host) OLD_HOST="${2:?--old-host needs a value}"; shift ;;
@@ -78,6 +81,46 @@ fi
 
 info "Project: ${DDEV_PROJECT:-?}  remote: $REMOTE_URL  old hostname: $OLD_HOST"
 run mkdir -p "$DUMP_DIR"
+
+# --- DevPanel scripts (.devpanel kit) ---------------------------------------------------
+# DevPanel deploys by running the repo's .devpanel/ scripts: they run composer install and
+# import the dumps. Without them the app comes up with no vendor/ and an empty database.
+# Existing files are never overwritten, so a repo that already has its own kit keeps it.
+KIT_SRC="$DDEV_APPROOT/.ddev/devpanel-push/drupal"
+SETTINGS_PHP="${DDEV_DOCROOT:-web}/sites/default/settings.php"
+INCLUDE_MARK="settings.devpanel.php"
+if [ "$DO_KIT" = 1 ]; then
+  case "${DDEV_PROJECT_TYPE:-}" in
+    drupal*)
+      [ -d "$KIT_SRC" ] || die "add-on files missing in $KIT_SRC; reinstall: ddev add-on get <this add-on>"
+      for f in init.sh re-config.sh settings.devpanel.php config.yml; do
+        if [ -e ".devpanel/$f" ]; then continue; fi
+        info "Adding .devpanel/$f"
+        if [ "$DRY_RUN" = 0 ]; then
+          # The add-on's #ddev-generated marker means "DDEV may replace this"; in the repo the
+          # file belongs to the project, so the marker is swapped for a plain note.
+          sed -e 's|^#ddev-generated$|# Created by ddev devpanel-push; edit freely, it is never overwritten.|' \
+              -e 's|^// #ddev-generated$|// Created by ddev devpanel-push; edit freely, it is never overwritten.|' \
+              "$KIT_SRC/$f" > ".devpanel/$f"
+        fi
+        KIT_PATHS+=(".devpanel/$f")
+      done
+      if [ -f "$SETTINGS_PHP" ] && ! grep -q "$INCLUDE_MARK" "$SETTINGS_PHP"; then
+        info "Including .devpanel/settings.devpanel.php from $SETTINGS_PHP"
+        # Guarded by DP_HOSTNAME, which only DevPanel sets, so local DDEV is unaffected.
+        [ "$DRY_RUN" = 1 ] || cat >> "$SETTINGS_PHP" <<'PHP'
+
+// DevPanel (added by ddev devpanel-push): DP_HOSTNAME is set only on DevPanel.
+if (getenv('DP_HOSTNAME') && file_exists(getenv('APP_ROOT') . '/.devpanel/settings.devpanel.php')) {
+  include getenv('APP_ROOT') . '/.devpanel/settings.devpanel.php';
+}
+PHP
+        KIT_PATHS+=("$SETTINGS_PHP")
+      fi
+      ;;
+    *) echo "Warning: project type '${DDEV_PROJECT_TYPE:-unknown}' has no .devpanel kit; only Drupal is covered. Add your own .devpanel/ scripts or pass --no-kit." >&2 ;;
+  esac
+fi
 
 # --- Database ---------------------------------------------------------------------------
 # DevPanel wants a tar archive holding db.sql (not a gzipped SQL file). The archive is built
@@ -123,10 +166,17 @@ fi
 # --- Commit and push --------------------------------------------------------------------
 info "Committing the dump"
 run git add -f "$DUMP_DIR"
-if [ "$DRY_RUN" = 0 ] && git diff --cached --quiet -- "$DUMP_DIR"; then
+if [ "${#KIT_PATHS[@]}" -gt 0 ]; then
+  run git add "${KIT_PATHS[@]}"
+  # On Windows git does not see the executable bit; record it so DevPanel can run the scripts.
+  for f in "${KIT_PATHS[@]}"; do case "$f" in *.sh) run git update-index --chmod=+x "$f" ;; esac; done
+fi
+if [ "$DRY_RUN" = 0 ] && git diff --cached --quiet -- "$DUMP_DIR" ${KIT_PATHS[@]+"${KIT_PATHS[@]}"}; then
   info "The dump is unchanged since the last push; nothing to commit."
 else
-  run git commit -q -m "Update DevPanel dump (database and files) from ${DDEV_PROJECT:-ddev}" -- "$DUMP_DIR"
+  # Commit what was staged above (not "-- paths": that re-reads files from disk and loses the
+  # +x bit on Windows). The tree was checked clean first, so nothing unrelated is staged.
+  run git commit -q -m "Update DevPanel dump (database and files) from ${DDEV_PROJECT:-ddev}"
 fi
 if [ "$PUSH" = 1 ]; then
   info "Pushing to origin${BRANCH:+ ($BRANCH)}"
