@@ -183,9 +183,15 @@ if [ "$PUSH" = 1 ]; then
   run git push origin "HEAD${BRANCH:+:$BRANCH}"
 fi
 
+# The DevPanel app must match the DDEV project: composer.lock is resolved for DDEV's PHP version
+# (a PHP 8.4 lock does not install on PHP 8.3), and DevPanel's PHP App defaults to PHP 8.0 and
+# web root /var/www/html. Print the exact values instead of leaving them to guesswork.
 cat <<EOF
 
-Done. In DevPanel:
-  1. Deploy the app for this branch and choose "Import from Repository (Use files in .devpanel folder)".
-  2. When asked for the old hostname, enter: $OLD_HOST
+Done. In DevPanel, deploy the app for this branch with:
+  Source:        Import from Repository (Use files in .devpanel folder), or From scratch for a
+                 branch other than the first one (the .devpanel scripts import into an empty DB)
+  Image Version: PHP ${DDEV_PHP_VERSION:-?}   (same as DDEV; composer.lock was resolved for it)
+  Web Root:      /var/www/html/${DDEV_DOCROOT:-web}
+  Old hostname:  $OLD_HOST   (if asked)
 EOF
