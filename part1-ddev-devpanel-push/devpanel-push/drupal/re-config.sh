@@ -8,6 +8,15 @@
 set -eu -o pipefail
 
 cd "${APP_ROOT:?APP_ROOT is set by DevPanel}"
+
+# DevPanel's deploy log shows only "run .devpanel/init.sh", not this script's output. Keep a
+# copy in .logs/ (DevPanel creates it and git-ignores it) and name the failing command, so a
+# broken deploy can be diagnosed from the app's code server.
+mkdir -p .logs
+LOG=".logs/devpanel-push-$(date +%Y%m%d-%H%M%S).log"
+exec > >(tee -a "$LOG") 2>&1
+trap 'echo "FAILED (exit $?) at line $LINENO: $BASH_COMMAND"' ERR
+echo "== $(date -u '+%F %T') re-config.sh as $(id -un) in $APP_ROOT"
 WEB_ROOT="${WEB_ROOT:-$APP_ROOT/web}"
 FILES_DIR="$WEB_ROOT/sites/default/files"
 DUMPS="$APP_ROOT/.devpanel/dumps"
@@ -20,8 +29,16 @@ printf '[client]\nhost=%s\nport=%s\nuser=%s\npassword="%s"\n' \
 sql() { mysql --defaults-file="$MYCNF" "$DB_NAME" "$@"; }
 SUDO=""; command -v sudo >/dev/null 2>&1 && SUDO="sudo"
 
-echo "== Composer dependencies"
-[ -f composer.json ] && composer -n install --no-dev --no-progress --optimize-autoloader
+echo "== Composer dependencies ($(date -u +%T))"
+if [ -f composer.json ]; then
+  # Composer reports on stderr, which DevPanel's init.sh.log does not keep; the exec/tee above
+  # captures it. The memory cap makes Composer fail with a message instead of taking the whole
+  # container (Apache, Code Server) down with an OOM kill on small app sizes.
+  COMPOSER_MEMORY_LIMIT="${COMPOSER_MEMORY_LIMIT:-768M}" \
+    composer -n install --no-dev --no-progress --optimize-autoloader
+  [ -f vendor/autoload.php ] || { echo "composer install left no vendor/autoload.php"; exit 1; }
+  echo "== Composer done ($(date -u +%T))"
+fi
 
 echo "== Hash salt"
 # Drupal needs a stable, secret salt; it is generated on the server and never committed.
