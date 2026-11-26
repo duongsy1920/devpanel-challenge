@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 #ddev-generated
-## Description: Package the database and public files for DevPanel's "Import DB and Files from Git", commit and push them
+## Description: Package the database and public files for DevPanel's "Import from Repository", commit and push them
 ## Usage: devpanel-push [--dry-run] [--no-push] [--skip-db] [--skip-files] [--branch <name>] [--max-mb <n>] [--old-host <host>] [--files-dir <path>] [--allow-dirty]
 ## Example: "ddev devpanel-push --dry-run" or "ddev devpanel-push --branch main"
 
-# DevPanel imports a template app's database and files from two archives committed to the
-# repo (docs: "Importing Apps"): /.devpanel/dump/db.sql.tgz, a tar archive that contains
-# db.sql, and /.devpanel/dump/files.tgz. This command builds both from the running DDEV
+# DevPanel imports an app's database and files from two archives committed to the repo, when
+# the app is deployed with "Import from Repository (Use files in .devpanel folder)":
+# .devpanel/dumps/db.sql.tgz, a tar archive that contains db.sql, and .devpanel/dumps/files.tgz.
+# The console fixes these paths ("dumps", plural), although the "Importing Apps" docs still
+# show /.devpanel/dump/. This command builds both from the running DDEV
 # project, checks their size, commits them and pushes, then prints what to do in DevPanel.
 
 set -euo pipefail
 
-DUMP_DIR=".devpanel/dump"
+DUMP_DIR=".devpanel/dumps"
 DRY_RUN=0
 PUSH=1
 DO_DB=1
@@ -134,6 +136,6 @@ fi
 cat <<EOF
 
 Done. In DevPanel:
-  1. Create the app from this repository (or redeploy the branch) and choose "Import DB and Files from Git".
+  1. Deploy the app for this branch and choose "Import from Repository (Use files in .devpanel folder)".
   2. When asked for the old hostname, enter: $OLD_HOST
 EOF

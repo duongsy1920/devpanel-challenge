@@ -10,6 +10,7 @@ How I work with it: I describe the goal, the agent reads the relevant docs/code 
 |---|---|---|---|---|
 | 1 | 1 | The first version built `files.tgz` with `ddev exec tar` and then immediately size-checked and `git add`-ed it on the host, assuming a file written in the container is instantly visible on the host. | Manual run on Windows: the size check listed only `db.sql.tgz`, and `git status` showed `files.tgz` untracked after the push. | On macOS/Windows DDEV syncs the project with Mutagen, asynchronously. Added `ddev mutagen sync` after each cross-boundary write (host → container before `tar`, container → host before the size check and commit), and a hard failure if an expected archive is missing. |
 | 2 | 1 | Early research produced the database dump as `db.sql.gz` (what `ddev export-db` emits). | Reading DevPanel's "Importing Apps" docs: the import expects `/.devpanel/dump/db.sql.tgz`, a tar archive containing `db.sql`. | Export plain SQL, then `tar -czf db.sql.tgz db.sql` inside the container. |
+| 3 | 1 | The command followed the docs and wrote the archives to `/.devpanel/dump/`. | Opening the app's Deploy screen in the console: "Import from Repository (Use files in .devpanel folder)" fixes the paths to `.devpanel/dumps/db.sql.tgz` and `.devpanel/dumps/files.tgz` (plural). The docs are out of date. | `DUMP_DIR=.devpanel/dumps`; the README notes the docs/console mismatch. Lesson: verify against the product, not only the docs. |
 
 ## Key prompts
 
