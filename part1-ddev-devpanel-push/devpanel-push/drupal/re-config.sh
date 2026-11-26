@@ -51,9 +51,35 @@ echo "== Hash salt"
 mkdir -p "$FILES_DIR"
 # A connection error must stop the script, not look like an empty database.
 TABLES="$(sql -N -e 'SHOW TABLES')"
-if [ -z "$TABLES" ]; then
+
+# The dumps are imported into an empty database (first deploy), or over an existing site only
+# when `ddev devpanel-push --replace-remote` committed a new replace-token. The token last
+# imported is remembered on the server (.logs/ is not in git), so an ordinary push, or running
+# this script again, never overwrites what was edited on DevPanel.
+TOKEN_FILE="$DUMPS/replace-token"
+STATE_FILE=".logs/.devpanel-push-imported-token"
+TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
+REPLACE=0
+if [ -n "$TABLES" ] && [ -n "$TOKEN" ] && [ "$TOKEN" != "$(cat "$STATE_FILE" 2>/dev/null || true)" ]; then
+  REPLACE=1
+fi
+
+if [ -z "$TABLES" ] || [ "$REPLACE" = 1 ]; then
+  if [ "$REPLACE" = 1 ]; then
+    BACKUP=".logs/backup-before-replace-$(date -u +%Y%m%d-%H%M%S).sql.gz"
+    echo "== Replace requested ($TOKEN): backing up the current database to $BACKUP"
+    mysqldump --defaults-file="$MYCNF" --single-transaction --no-tablespaces "$DB_NAME" | gzip > "$BACKUP"
+    # Keep the three newest backups; a site's dump can be large and .logs/ shares the app volume.
+    ls -1t .logs/backup-before-replace-*.sql.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+    echo "== Dropping the current tables"
+    { echo 'SET FOREIGN_KEY_CHECKS=0;'
+      printf 'DROP TABLE IF EXISTS `%s`;\n' $TABLES
+      echo 'SET FOREIGN_KEY_CHECKS=1;'; } | sql
+  fi
   if [ -f "$DUMPS/files.tgz" ]; then
     echo "== Restoring public files"
+    # Extracted over the existing directory: changed and new files are replaced, files that
+    # exist only on the server are kept (the database no longer references them).
     $SUDO tar -xzf "$DUMPS/files.tgz" -C "$FILES_DIR"
   fi
   if [ -f "$DUMPS/db.sql.tgz" ]; then
@@ -61,8 +87,9 @@ if [ -z "$TABLES" ]; then
     # db.sql.tgz is a tar archive holding db.sql; stream it straight into mysql.
     tar -xzOf "$DUMPS/db.sql.tgz" db.sql | sql
   fi
+  [ -z "$TOKEN" ] || echo "$TOKEN" > "$STATE_FILE"
 else
-  echo "== Database already has tables: keeping the existing site data"
+  echo "== Database already has tables and no new replace-token: keeping the existing site data"
 fi
 
 # Image styles, aggregated CSS/JS and twig cache are rebuilt here; the web server must write them.
