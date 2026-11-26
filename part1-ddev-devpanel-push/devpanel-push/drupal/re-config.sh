@@ -24,7 +24,11 @@ DUMPS="$APP_ROOT/.devpanel/dumps"
 # (visible in ps), and not MYSQL_PWD, which a ~/.my.cnf in the image silently overrides (that
 # is what happened in the DDEV web container).
 MYCNF="$(mktemp)"; trap 'rm -f "$MYCNF"' EXIT; chmod 600 "$MYCNF"
-printf '[client]\nhost=%s\nport=%s\nuser=%s\npassword="%s"\n' \
+# The MariaDB client in DevPanel's image verifies the server certificate by default, and the
+# cluster's database uses a self-signed one ("TLS/SSL error: self-signed certificate"). The
+# connection stays encrypted; only the verification of that in-cluster certificate is skipped.
+# It sits in [client-mariadb] so a MySQL client, which does not know the option, ignores it.
+printf '[client]\nhost=%s\nport=%s\nuser=%s\npassword="%s"\n[client-mariadb]\ndisable-ssl-verify-server-cert\n' \
   "$DB_HOST" "${DB_PORT:-3306}" "$DB_USER" "${DB_PASSWORD:-}" > "$MYCNF"
 sql() { mysql --defaults-file="$MYCNF" "$DB_NAME" "$@"; }
 SUDO=""; command -v sudo >/dev/null 2>&1 && SUDO="sudo"
