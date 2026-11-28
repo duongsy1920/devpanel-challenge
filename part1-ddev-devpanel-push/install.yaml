@@ -1,16 +1,11 @@
 name: devpanel-push
 
-# Copied into the project's .ddev/ directory by `ddev add-on get`.
-project_files:
-  - commands/host/devpanel-push
-  - devpanel-push/drupal/init.sh
-  - devpanel-push/drupal/re-config.sh
-  - devpanel-push/drupal/settings.devpanel.php
-  - devpanel-push/drupal/config.yml
-
 ddev_version_constraint: '>= v1.24.0'
 
-post_install_actions:
-  - |
-    #ddev-description:Explain how to use the command
-    echo "Installed. Run 'ddev devpanel-push --dry-run' to see what would be packaged and pushed."
+# Files copied into the site's .ddev/ folder by `ddev add-on get`
+project_files:
+  - commands/host/devpanel-push
+  - devpanel-push/drupal/re-config.sh
+  - devpanel-push/drupal/init.sh
+  - devpanel-push/drupal/settings.devpanel.php
+  - devpanel-push/drupal/config.yml
