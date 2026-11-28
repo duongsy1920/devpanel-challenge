@@ -22,6 +22,12 @@ How I work with it: I describe the goal, the agent reads the relevant docs/code 
 | 12 | 2 | Deleting the site's pod would show the 503 | A curl loop every 2–3 s only saw 200: the old pod serves while Terminating | Reproduce with `scale --replicas=0` (test script too) |
 | 13 | 2 | The page could promise the visitor "…refreshes itself in 30 seconds" | I questioned the promise; the site needs about 24 s to start but can take longer | Text says "wait a few minutes… will refresh automatically"; the meta refresh stays at 30 s |
 | 14 | 2 | Rollback with `rollout undo --to-revision=<n>` for a fixed n | Revisions are renumbered on every patch/undo; the saved number disappeared | `gateway-unpatch.yaml` removes exactly what the patch adds |
+| 15 | 3 | The first values file assumed an Ingress with TLS also stops plain HTTP | The test script's redirect check failed: `http://` still served the app (its 307 was the app's own redirect to `/dashboard`) | Kong annotations `konghq.com/protocols: https` and `konghq.com/https-redirect-status-code: "301"`; the test checks it every run |
+| 16 | 3 | `kubectl run -i` would return the probe pod's output in the NetworkPolicy check | Under Windows PowerShell the attached output came back empty, so the check failed with `got ''` | Run the pod, wait for it to finish, read `kubectl logs`, delete it |
+| 17 | 3 | Arguments pass through a PowerShell function unchanged | A bare `--` is swallowed by PowerShell, so kubectl read `-h` as help and never created the pod | Quote it: `'--'` |
+| 18 | 3 | Recording tool: killing ffmpeg is a fine way to stop it | The Part 3 clip lost its last ~20 s (still in ffmpeg's buffers) | Stop with Ctrl+C sent to ffmpeg's console; re-recorded the ending |
+
+**Part 3: found by reading the chart, not by a failure.** Before installing, the chart's templates showed that its bundled PostgreSQL writes the password in plain text into the StatefulSet and the database URL. The values file turns it off and declares the same pgvector database through `extraObjects`, with the password from the Secret.
 
 **Part 1: two versions.** Rows 1–9 were found while building a first, longer version of the add-on
 (still in this repo's history). The submitted folder is the shorter version used in the demo video,
