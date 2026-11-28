@@ -23,6 +23,15 @@ How I work with it: I describe the goal, the agent reads the relevant docs/code 
 | 13 | 2 | The page could promise the visitor "…refreshes itself in 30 seconds" | I questioned the promise; the site needs about 24 s to start but can take longer | Text says "wait a few minutes… will refresh automatically"; the meta refresh stays at 30 s |
 | 14 | 2 | Rollback with `rollout undo --to-revision=<n>` for a fixed n | Revisions are renumbered on every patch/undo; the saved number disappeared | `gateway-unpatch.yaml` removes exactly what the patch adds |
 
+**Part 1: two versions.** Rows 1–9 were found while building a first, longer version of the add-on
+(still in this repo's history). The submitted folder is the shorter version used in the demo video,
+published as `duongsy1920/ddev-devpanel-push` v0.1.0. Every fix above is in it: Mutagen sync,
+`.devpanel/dumps/*.tgz`, the Drupal `.devpanel` kit with Composer, the private MySQL option file with
+`disable-ssl-verify-server-cert`, the backup before `--replace-remote`, the hash salt and trusted host,
+and the printed PHP version and web root. What it leaves out are the first version's extra options
+(`--dry-run`, `--no-push`, `--skip-db`, `--skip-files`, `--allow-dirty`, `--no-kit`, `--branch`,
+`--max-mb`, `--old-host`, `--files-dir`) and its dump size check, to keep the demoed command simple.
+
 ## Key prompts
 
 - 
