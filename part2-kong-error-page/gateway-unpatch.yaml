@@ -1,0 +1,16 @@
+# Removes exactly what gateway-patch.yaml adds, whatever the revision numbers are.
+# Safe to run when the page is not there: deleting a missing entry changes nothing.
+spec:
+  template:
+    spec:
+      volumes:
+        - name: error-pages
+          $patch: delete
+      containers:
+        - name: proxy
+          env:
+            - name: KONG_ERROR_TEMPLATE_HTML
+              $patch: delete
+          volumeMounts:
+            - mountPath: /kong/error-pages
+              $patch: delete

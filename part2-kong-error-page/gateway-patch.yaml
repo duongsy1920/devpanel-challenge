@@ -1,0 +1,17 @@
+# Same change as values-error-page.yaml, applied as a patch to the gateway Deployment only.
+spec:
+  template:
+    spec:
+      volumes:
+        - name: error-pages
+          configMap:
+            name: kong-error-pages
+      containers:
+        - name: proxy
+          env:
+            - name: KONG_ERROR_TEMPLATE_HTML
+              value: /kong/error-pages/error.html
+          volumeMounts:
+            - name: error-pages
+              mountPath: /kong/error-pages
+              readOnly: true
