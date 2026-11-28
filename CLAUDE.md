@@ -1,5 +1,7 @@
 # DevPanel paid challenge: rules for the AI agent
 
+Start of every session: if `HANDOFF.md` exists (local only, git-excluded), read it first; update it before the session ends.
+
 Three independent deliverables, one folder each, one branch + PR per part.
 
 | Part | Folder | Branch |
