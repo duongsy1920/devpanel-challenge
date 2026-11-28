@@ -1,0 +1,14 @@
+# Friendly error page for Kong (Part 2).
+# error.html is stored in the ConfigMap "kong-error-pages" in ingress-kong.
+gateway:
+  env:
+    error_template_html: /kong/error-pages/error.html
+  deployment:
+    userDefinedVolumes:
+      - name: error-pages
+        configMap:
+          name: kong-error-pages
+    userDefinedVolumeMounts:
+      - name: error-pages
+        mountPath: /kong/error-pages
+        readOnly: true
