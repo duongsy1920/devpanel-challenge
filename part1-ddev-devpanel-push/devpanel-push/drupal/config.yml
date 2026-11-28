@@ -1,0 +1,7 @@
+#ddev-generated
+hooks:
+  git_hooks:
+    push:
+      - branch: ".*"
+        cmd: |-
+          bash "$APP_ROOT/.devpanel/re-config.sh"
