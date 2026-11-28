@@ -1,0 +1,176 @@
+# Hindsight on DevPanel's OVH cluster: values for the official chart
+#   helm install hindsight oci://ghcr.io/vectorize-io/charts/hindsight --version 1.3.0 -f values-ovh.yaml
+# The chart is used as-is; everything OVH-specific is in this file.
+#
+# Secret "hindsight-secrets" (created by create-secrets.ps1, never in git) holds:
+#   postgres-password          database password, read by the API and by PostgreSQL below
+#   HINDSIGHT_API_LLM_API_KEY  the LLM provider key
+existingSecret: hindsight-secrets
+
+api:
+  env:
+    HINDSIGHT_API_LLM_PROVIDER: "anthropic"
+    HINDSIGHT_API_LLM_MODEL: "claude-haiku-5-5"
+  # The api downloads its embedding and reranking models on the first start. Without a startup
+  # probe, the liveness probe can restart it before it is ready; this allows up to 10 minutes.
+  startupProbe:
+    httpGet:
+      path: /health/live
+      port: 8888
+    periodSeconds: 10
+    failureThreshold: 60
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 3Gi
+
+controlPlane:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+
+# The chart's own PostgreSQL puts the password in plain text into the StatefulSet and the
+# database URL. It is turned off; the same pgvector database is declared below in extraObjects,
+# reading its password from the Secret, and the api uses it as an "external" database.
+postgresql:
+  enabled: false
+  external:
+    host: hindsight-pg
+    port: 5432
+    database: hindsight
+    username: hindsight
+
+ingress:
+  enabled: true
+  className: kong
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    kubernetes.io/tls-acme: "true"
+    # HTTPS only: Kong answers plain HTTP with a redirect instead of serving the app.
+    konghq.com/protocols: https
+    konghq.com/https-redirect-status-code: "301"
+  hosts:
+    - host: hindsight01.devpanel.app
+      paths:
+        - path: /
+          pathType: Prefix
+          service: controlPlane
+        - path: /v1
+          pathType: Prefix
+          service: api
+  tls:
+    - secretName: hindsight01-tls
+      hosts:
+        - hindsight01.devpanel.app
+
+extraObjects:
+  # PostgreSQL with pgvector on OVH block storage (Cinder, ReadWriteOnce).
+  - apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: hindsight-pg
+      labels:
+        app.kubernetes.io/name: hindsight-pg
+        app.kubernetes.io/part-of: hindsight
+    spec:
+      serviceName: hindsight-pg
+      replicas: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: hindsight-pg
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: hindsight-pg
+            app.kubernetes.io/part-of: hindsight
+        spec:
+          securityContext:
+            fsGroup: 999
+          containers:
+            - name: postgresql
+              image: pgvector/pgvector:0.8.0-pg17
+              ports:
+                - name: postgresql
+                  containerPort: 5432
+              env:
+                - name: POSTGRES_USER
+                  value: hindsight
+                - name: POSTGRES_DB
+                  value: hindsight
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: hindsight-secrets
+                      key: postgres-password
+                - name: PGDATA
+                  value: /var/lib/postgresql/data/pgdata
+              readinessProbe:
+                exec:
+                  command: ["pg_isready", "-U", "hindsight", "-d", "hindsight"]
+                periodSeconds: 5
+              livenessProbe:
+                exec:
+                  command: ["pg_isready", "-U", "hindsight", "-d", "hindsight"]
+                initialDelaySeconds: 30
+                periodSeconds: 10
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 256Mi
+                limits:
+                  cpu: 1000m
+                  memory: 1Gi
+              volumeMounts:
+                - name: data
+                  mountPath: /var/lib/postgresql/data
+      volumeClaimTemplates:
+        - metadata:
+            name: data
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: csi-cinder-high-speed
+            resources:
+              requests:
+                storage: 10Gi
+
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: hindsight-pg
+      labels:
+        app.kubernetes.io/name: hindsight-pg
+        app.kubernetes.io/part-of: hindsight
+    spec:
+      selector:
+        app.kubernetes.io/name: hindsight-pg
+      ports:
+        - name: postgresql
+          port: 5432
+          targetPort: 5432
+
+  # Only Hindsight's own pods (api, workers) may open a connection to the database.
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: hindsight-pg
+      labels:
+        app.kubernetes.io/part-of: hindsight
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: hindsight-pg
+      policyTypes: ["Ingress"]
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: '{{ .Release.Name }}'
+          ports:
+            - port: 5432
