@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+#ddev-generated
+## Description: Package the database and public files for DevPanel's "Import from Repository", commit and push them
+## Usage: devpanel-push [--dry-run] [--no-push] [--skip-db] [--skip-files] [--no-kit] [--replace-remote] [--branch <name>] [--max-mb <n>] [--old-host <host>] [--files-dir <path>] [--allow-dirty]
+## Example: "ddev devpanel-push --dry-run" or "ddev devpanel-push --branch main"
+
+# DevPanel imports an app's database and files from two archives committed to the repo, when
+# the app is deployed with "Import from Repository (Use files in .devpanel folder)":
+# .devpanel/dumps/db.sql.tgz, a tar archive that contains db.sql, and .devpanel/dumps/files.tgz.
+# The console fixes these paths ("dumps", plural), although the "Importing Apps" docs still
+# show /.devpanel/dump/. This command builds both from the running DDEV
+# project, checks their size, commits them and pushes, then prints what to do in DevPanel.
+
+set -euo pipefail
+
+DUMP_DIR=".devpanel/dumps"
+DRY_RUN=0
+PUSH=1
+DO_DB=1
+DO_FILES=1
+BRANCH=""
+MAX_MB="${DEVPANEL_PUSH_MAX_MB:-100}"
+DEVPANEL_APP_LIMIT_MB=2048
+OLD_HOST=""
+FILES_DIR=""
+ALLOW_DIRTY=0
+REPLACE_REMOTE=0
+DO_KIT=1
+KIT_PATHS=()
+
+die() { echo "Error: $*" >&2; exit 1; }
+info() { echo "==> $*"; }
+# Runs a command, or only prints it in --dry-run.
+run() {
+  if [ "$DRY_RUN" = 1 ]; then echo "[dry-run] $*"; else "$@"; fi
+}
+# On macOS and Windows DDEV syncs the project with Mutagen, asynchronously: a file written in
+# the container (or on the host) is not on the other side yet when the next line runs. Without
+# this, files.tgz built in the container was missing from the size check and the commit.
+# No-op (error ignored) when Mutagen is not enabled.
+sync_files() {
+  [ "$DRY_RUN" = 1 ] || ddev mutagen sync >/dev/null 2>&1 || true
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --no-push) PUSH=0 ;;
+    --skip-db) DO_DB=0 ;;
+    --skip-files) DO_FILES=0 ;;
+    --allow-dirty) ALLOW_DIRTY=1 ;;
+    --no-kit) DO_KIT=0 ;;
+    --replace-remote) REPLACE_REMOTE=1 ;;
+    --branch) BRANCH="${2:?--branch needs a value}"; shift ;;
+    --max-mb) MAX_MB="${2:?--max-mb needs a value}"; shift ;;
+    --old-host) OLD_HOST="${2:?--old-host needs a value}"; shift ;;
+    --files-dir) FILES_DIR="${2:?--files-dir needs a value}"; shift ;;
+    -h|--help) sed -n 's/^## //p' "$0"; exit 0 ;;
+    *) die "unknown option: $1 (see ddev devpanel-push --help)" ;;
+  esac
+  shift
+done
+
+cd "${DDEV_APPROOT:?run this through ddev: ddev devpanel-push}"
+[ -n "$FILES_DIR" ] || FILES_DIR="${DDEV_DOCROOT:-web}/sites/default/files"
+# DDEV_HOSTNAME can hold several names; the first is the project's primary URL host.
+[ -n "$OLD_HOST" ] || OLD_HOST="${DDEV_HOSTNAME%%,*}"
+
+# --- Pre-flight -------------------------------------------------------------------------
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$DDEV_APPROOT is not a git repository; DevPanel imports from git."
+REMOTE_URL="$(git remote get-url origin 2>/dev/null)" || die "no 'origin' remote; add the repo DevPanel deploys from: git remote add origin <url>"
+case "$REMOTE_URL" in
+  *github.com*|*gitlab.com*|*bitbucket.org*|/*|file://*) ;;
+  *) echo "Warning: origin ($REMOTE_URL) is not GitHub, GitLab or Bitbucket, the providers DevPanel supports." >&2 ;;
+esac
+if [ "$ALLOW_DIRTY" = 0 ] && [ -n "$(git status --porcelain -- . ":(exclude)$DUMP_DIR")" ]; then
+  die "the working tree has uncommitted changes; commit them first or pass --allow-dirty."
+fi
+[ "$DO_DB" = 1 ] || [ "$DO_FILES" = 1 ] || die "nothing to do: both --skip-db and --skip-files were given."
+if [ "$DO_FILES" = 1 ] && [ ! -d "$FILES_DIR" ]; then
+  die "files directory '$FILES_DIR' not found; pass --files-dir or --skip-files."
+fi
+
+info "Project: ${DDEV_PROJECT:-?}  remote: $REMOTE_URL  old hostname: $OLD_HOST"
+run mkdir -p "$DUMP_DIR"
+
+# --- DevPanel scripts (.devpanel kit) ---------------------------------------------------
+# DevPanel deploys by running the repo's .devpanel/ scripts: they run composer install and
+# import the dumps. Without them the app comes up with no vendor/ and an empty database.
+# Existing files are never overwritten, so a repo that already has its own kit keeps it.
+KIT_SRC="$DDEV_APPROOT/.ddev/devpanel-push/drupal"
+SETTINGS_PHP="${DDEV_DOCROOT:-web}/sites/default/settings.php"
+INCLUDE_MARK="settings.devpanel.php"
+if [ "$DO_KIT" = 1 ]; then
+  case "${DDEV_PROJECT_TYPE:-}" in
+    drupal*)
+      [ -d "$KIT_SRC" ] || die "add-on files missing in $KIT_SRC; reinstall: ddev add-on get <this add-on>"
+      for f in init.sh re-config.sh settings.devpanel.php config.yml; do
+        if [ -e ".devpanel/$f" ]; then continue; fi
+        info "Adding .devpanel/$f"
+        if [ "$DRY_RUN" = 0 ]; then
+          # The add-on's #ddev-generated marker means "DDEV may replace this"; in the repo the
+          # file belongs to the project, so the marker is swapped for a plain note.
+          sed -e 's|^#ddev-generated$|# Created by ddev devpanel-push; edit freely, it is never overwritten.|' \
+              -e 's|^// #ddev-generated$|// Created by ddev devpanel-push; edit freely, it is never overwritten.|' \
+              "$KIT_SRC/$f" > ".devpanel/$f"
+        fi
+        KIT_PATHS+=(".devpanel/$f")
+      done
+      if [ -f "$SETTINGS_PHP" ] && ! grep -q "$INCLUDE_MARK" "$SETTINGS_PHP"; then
+        info "Including .devpanel/settings.devpanel.php from $SETTINGS_PHP"
+        # Guarded by DP_HOSTNAME, which only DevPanel sets, so local DDEV is unaffected.
+        [ "$DRY_RUN" = 1 ] || cat >> "$SETTINGS_PHP" <<'PHP'
+
+// DevPanel (added by ddev devpanel-push): DP_HOSTNAME is set only on DevPanel.
+if (getenv('DP_HOSTNAME') && file_exists(getenv('APP_ROOT') . '/.devpanel/settings.devpanel.php')) {
+  include getenv('APP_ROOT') . '/.devpanel/settings.devpanel.php';
+}
+PHP
+        KIT_PATHS+=("$SETTINGS_PHP")
+      fi
+      ;;
+    *) echo "Warning: project type '${DDEV_PROJECT_TYPE:-unknown}' has no .devpanel kit; only Drupal is covered. Add your own .devpanel/ scripts or pass --no-kit." >&2 ;;
+  esac
+fi
+
+# --- Database ---------------------------------------------------------------------------
+# DevPanel wants a tar archive holding db.sql (not a gzipped SQL file). The archive is built
+# inside the web container so it is the same GNU tar on every host OS (no macOS ._ files).
+if [ "$DO_DB" = 1 ]; then
+  info "Exporting the database to $DUMP_DIR/db.sql.tgz"
+  run ddev export-db --gzip=false --file="$DUMP_DIR/db.sql"
+  sync_files   # db.sql was written on the host; the container must see it before tar.
+  run ddev exec tar -czf "$DUMP_DIR/db.sql.tgz" -C "$DUMP_DIR" db.sql
+  run ddev exec rm -f "$DUMP_DIR/db.sql"
+fi
+
+# --- Files ------------------------------------------------------------------------------
+# Drupal regenerates image styles, aggregated CSS/JS and the PHP storage, so they stay out.
+if [ "$DO_FILES" = 1 ]; then
+  info "Archiving $FILES_DIR to $DUMP_DIR/files.tgz"
+  run ddev exec tar -czf "$DUMP_DIR/files.tgz" -C "$FILES_DIR" \
+    --exclude=./styles --exclude=./css --exclude=./js --exclude=./php .
+fi
+
+# --- Size check -------------------------------------------------------------------------
+sync_files   # the archives were written in the container; the host must see them now.
+if [ "$DRY_RUN" = 0 ]; then
+  for f in db.sql.tgz files.tgz; do
+    want=$DO_DB; [ "$f" = files.tgz ] && want=$DO_FILES
+    [ "$want" = 0 ] || [ -f "$DUMP_DIR/$f" ] || die "$DUMP_DIR/$f was not created (or not synced to the host)."
+  done
+  total_mb=0
+  for f in "$DUMP_DIR"/db.sql.tgz "$DUMP_DIR"/files.tgz; do
+    [ -f "$f" ] || continue
+    mb=$(( ($(wc -c < "$f") + 1048575) / 1048576 ))
+    total_mb=$(( total_mb + mb ))
+    echo "    $(basename "$f"): ${mb} MB"
+    if [ "$mb" -gt "$MAX_MB" ]; then
+      die "$(basename "$f") is ${mb} MB, above the ${MAX_MB} MB limit for keeping dumps in git.
+Use DevPanel's S3 import instead (upload db.sql.tgz / files.tgz to the cluster bucket and import by S3 URI),
+or raise the limit with --max-mb if you really want this in git."
+    fi
+  done
+  [ "$total_mb" -le "$DEVPANEL_APP_LIMIT_MB" ] || die "the dump is ${total_mb} MB, above DevPanel's default ${DEVPANEL_APP_LIMIT_MB} MB app limit; contact DevPanel support."
+fi
+
+# --- Replace request -------------------------------------------------------------------
+# The .devpanel kit imports into an empty database only, so an ordinary push never overwrites
+# content edited on DevPanel. A new token in the repo is the explicit request to replace it;
+# the kit backs up the current database first and remembers which token it applied.
+if [ "$REPLACE_REMOTE" = 1 ]; then
+  TOKEN="$(date -u +%Y%m%dT%H%M%SZ)-${DDEV_PROJECT:-ddev}-$RANDOM"
+  info "Requesting a replace of the DevPanel site's database and files ($TOKEN)"
+  [ "$DRY_RUN" = 1 ] || echo "$TOKEN" > "$DUMP_DIR/replace-token"
+fi
+
+# --- Commit and push --------------------------------------------------------------------
+info "Committing the dump"
+run git add -f "$DUMP_DIR"
+if [ "${#KIT_PATHS[@]}" -gt 0 ]; then
+  run git add "${KIT_PATHS[@]}"
+  # On Windows git does not see the executable bit; record it so DevPanel can run the scripts.
+  for f in "${KIT_PATHS[@]}"; do case "$f" in *.sh) run git update-index --chmod=+x "$f" ;; esac; done
+fi
+if [ "$DRY_RUN" = 0 ] && git diff --cached --quiet -- "$DUMP_DIR" ${KIT_PATHS[@]+"${KIT_PATHS[@]}"}; then
+  info "The dump is unchanged since the last push; nothing to commit."
+else
+  # Commit what was staged above (not "-- paths": that re-reads files from disk and loses the
+  # +x bit on Windows). The tree was checked clean first, so nothing unrelated is staged.
+  run git commit -q -m "Update DevPanel dump (database and files) from ${DDEV_PROJECT:-ddev}"
+fi
+if [ "$PUSH" = 1 ]; then
+  info "Pushing to origin${BRANCH:+ ($BRANCH)}"
+  run git push origin "HEAD${BRANCH:+:$BRANCH}"
+fi
+
+# The DevPanel app must match the DDEV project: composer.lock is resolved for DDEV's PHP version
+# (a PHP 8.4 lock does not install on PHP 8.3), and DevPanel's PHP App defaults to PHP 8.0 and
+# web root /var/www/html. Print the exact values instead of leaving them to guesswork.
+cat <<EOF
+
+Done. If this branch's app is already deployed and the repository notifies DevPanel (the
+workflow from the app's "Webhook CD" tab), DevPanel pulls this commit and runs the .devpanel
+scripts now: $( [ "$REPLACE_REMOTE" = 1 ] \
+  && echo "they back up the site's database to .logs/ and replace its data with this dump." \
+  || echo "code and dependencies update; the site's data is kept (use --replace-remote to overwrite it)." )
+
+For a first deploy, create the app for this branch with:
+  Source:        Import from Repository (Use files in .devpanel folder), or From scratch for a
+                 branch other than the first one (the .devpanel scripts import into an empty DB)
+  Image Version: PHP ${DDEV_PHP_VERSION:-?}   (same as DDEV; composer.lock was resolved for it)
+  Web Root:      /var/www/html/${DDEV_DOCROOT:-web}
+  Old hostname:  $OLD_HOST   (if asked)
+EOF
