@@ -12,9 +12,9 @@ Three independent deliverables, one folder each, one branch + PR per part.
 
 ## Environment
 
-- Kubernetes: one OVH cluster (`ovh-mks`, shared with other DevPanel apps), two identities in `~/.kube/config`:
-  - `lb-operator@ovh-mks`: namespace `ingress-kong` (Kong). Currently **read-only** (pods, services).
-  - `prod-deployer@ovh-mks`: namespace `prod-2baf2cdd-9762-4a98-82e7-825cfcaf9bfa` (the challenge's WordPress app). Can manage Deployments, Services, Secrets, ConfigMaps, PVCs, Ingresses; **cannot** create StatefulSets, ServiceAccounts, Jobs, PDBs, NetworkPolicies.
+- Kubernetes: one OVH cluster (`ovh-mks`, shared with other DevPanel apps), two contexts in `~/.kube/config`:
+  - `kong@ovh-mks` (user `lb-operator`): namespace `ingress-kong` (Kong). Services, ConfigMaps, Secrets, and get/patch on Deployments; no cluster-scoped kinds.
+  - `prod@ovh-mks` (user `prod-deployer`): namespace `prod-2baf2cdd-9762-4a98-82e7-825cfcaf9bfa` (the challenge's apps and Hindsight). Deployments, StatefulSets, Services, Secrets, ConfigMaps, PVCs, Ingresses, NetworkPolicies, ServiceAccounts, Certificates; not KongPlugins.
 - DevPanel console: workspace `Sy-Challenge`. DevPanel CLI: `@devpanel/cli` (`devpanel upload`, `devpanel exec`), repo `devpanel/devpanel-node-cli` (private).
 - Local: DDEV for Part 1.
 
