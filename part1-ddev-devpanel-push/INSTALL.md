@@ -82,8 +82,8 @@ being issued: wait a minute and reload.
 
 1. DevPanel → the app → **Webhook CD** → copy the workflow it shows.
 2. Save it in the site as `.github/workflows/devpanel.yml`.
-3. GitHub → repository → Settings → Secrets and variables → Actions: add `DP_USERNAME` and
-   `DP_ACCESS_TOKEN` (from DevPanel).
+3. GitHub → repository → Settings → Secrets and variables → Actions: add `DP_USERNAME` (your
+   **GitHub username**, not your email) and `DP_ACCESS_TOKEN` (the token DevPanel uses for the repository).
 4. `git add . && git commit -m "Notify DevPanel on push" && git push`.
 
 Every push now runs the workflow, which calls DevPanel; DevPanel pulls the commit and runs
@@ -121,3 +121,5 @@ Every push now runs the workflow, which calls DevPanel; DevPanel pulls the commi
 | Deploy stays pending ~10 min then fails; the log shows a Helm timeout | The cloud provider could not create the storage volume (OVH error 413): an infrastructure issue; deploy again |
 | `files.tgz is … MB` and the command stops | Archives over 100 MB do not belong in git: use DevPanel's S3 import for large sites |
 | A push does not update the site | Check the workflow file and the two secrets, and the app's **Activities** |
+| Webhook fails at once; the log shows `URL rejected: Port number was not a decimal number` | `DP_USERNAME` contains an email: DevPanel puts it in the git URL and the `@` breaks it. Set it to the GitHub username and re-run the workflow (Actions → Re-run jobs) |
+| `ddev add-on get` says *Use `ddev restart` to enable devpanel-push* | Not needed for this add-on: `ddev devpanel-push` works right away |

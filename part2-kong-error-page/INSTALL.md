@@ -53,7 +53,8 @@ Automated test (takes one site down for about a minute and always brings it back
 .\test-error-page.ps1 -SkipOutage                       # read-only: only checks the site answers 200
 ```
 
-Expected: every line `[PASS]` and `All checks passed.`
+Expected: every line `[PASS]` and `All checks passed.` If you scaled the site yourself just before, the test first waits
+(up to 3 minutes) for it to answer 200 again.
 
 ## 4. Change the page later
 

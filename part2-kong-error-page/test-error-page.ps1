@@ -60,8 +60,11 @@ function Set-Replicas([int]$n) {
 
 Write-Host "Testing $url (Kong $KongIp)"
 
-# 1. Healthy before the test.
-$r = Invoke-Site 'text/html'
+# 1. Healthy before the test. A site that was just scaled back up needs about a minute to start,
+# so wait for it (up to 3 minutes) instead of failing at once; that happened in the rehearsal.
+$deadline = (Get-Date).AddSeconds(180)
+do { $r = Invoke-Site 'text/html'; if ($r.Code -ne 200) { Start-Sleep 3 } }
+while ($r.Code -ne 200 -and (Get-Date) -lt $deadline)
 Write-Check ($r.Code -eq 200) "site is up before the test (got $($r.Code))"
 
 if ($SkipOutage) {
