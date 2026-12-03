@@ -1,10 +1,76 @@
-# AI-usage notes
+# Working with AI on this repo
 
-Tools: Claude Code (agent in the terminal, with `CLAUDE.md` rules), working on screen under Screenshot Monitor.
+Tool: Claude Code, an agent in the terminal. The AI writes the code; I give it the problem and the
+verified facts, correct its plan, read every diff and run the real tests. When it gets something
+wrong, I fix the harness so the mistake cannot come back, not only the code.
 
-How I work with it: I describe the goal, the agent reads the relevant docs/code and proposes a plan, I approve or correct the plan, it implements in small steps, the tests must pass before a step is called done, and I review every diff before committing.
+## 1. The loop
 
-## Where the AI was wrong (and how it was caught)
+```mermaid
+flowchart LR
+  subgraph A["1. Before any code: me"]
+    direction TB
+    a1["Requirement"] --> a2["Explain it back"] --> a3["Verify the platform<br/>with small live tests"] --> a4["Prompt: facts, limits<br/>plan only"]
+  end
+  subgraph B["2. AI builds, I steer"]
+    direction TB
+    b1["AI proposes a plan"] --> b2{"I review it"}
+    b2 -->|"wrong: correct it"| b1
+    b2 -->|"approved"| b3["Test first: red<br/>then code: green"] --> b4["/verify"]
+  end
+  subgraph C["3. Proof: me"]
+    direction TB
+    c1["Read every diff<br/>no hand edits"] --> c2["Real run on DevPanel<br/>+ test from outside"] --> c3["Commit, PR"]
+  end
+  subgraph D["4. A real failure: teach it back"]
+    direction TB
+    d1["AI turns it into<br/>a failing test"] --> d2["Fix until green"] --> d3["Rule or fact in INVARIANTS<br/>+ the check that enforces it"]
+  end
+  A --> B --> C
+  C -.->|"fails"| D
+  D -.->|"back to /verify"| B
+```
+
+Examples from Part 1:
+- The review said data never goes into git (row 19). I tested the CLI before prompting: `devpanel exec`
+  answered 404, `devpanel upload` worked. The plan was built on those facts (F1, F3).
+- My live run printed "no URL returned": the AI had guessed the webhook's answer (row 23). Now a test
+  replays the real answer and INVARIANTS F14 records it.
+- A deliberate refusal showed as a red Error in DevPanel (row 24). Now it exits 0 with state=refused,
+  and a test checks both exit codes.
+
+## 2. The harness: what the AI works inside
+
+```mermaid
+flowchart LR
+  subgraph K["What the AI reads"]
+    direction TB
+    k1["CLAUDE.md<br/>parts, environment, footguns"] -->|imports| k2["INVARIANTS.md<br/>rules: what enforces each<br/>facts: source + date"]
+  end
+  subgraph G["Every tool call"]
+    direction TB
+    g1["guard.js, before<br/>blocks secrets, dumps,<br/>wrong namespace"] --> g2["settings.json<br/>deny and ask lists"] --> g3["post-edit.js, after<br/>bash -n, helm lint"]
+  end
+  subgraph V["Before saying done"]
+    direction TB
+    v1["/verify<br/>tools/check.ps1"] --> v2["all tests<br/>+ repo checks"]
+  end
+  subgraph O["Outside the AI"]
+    direction TB
+    o1["git pre-commit<br/>dumps, secrets"] ~~~ o2["Cluster RBAC<br/>2 contexts, 2 namespaces"]
+  end
+  K --> G --> V --> O
+```
+
+Cluster changes, force pushes, uploads and any edit to the harness itself stop and ask me, so the AI
+cannot loosen its own rules. The hooks read command text, so a variable or a generated script can slip past them. That is why the
+real boundaries sit outside the AI: the git pre-commit hook and the cluster's own permissions.
+Every check has a test that makes it fail first; `/verify` runs them all.
+
+## 3. Where the AI was wrong, and how it was caught
+
+<details>
+<summary>The full log (25 rows; other files refer to these row numbers)</summary>
 
 | # | Part | What the AI assumed | How it was caught | Fix |
 |---|---|---|---|---|
@@ -26,6 +92,14 @@ How I work with it: I describe the goal, the agent reads the relevant docs/code 
 | 16 | 3 | `kubectl run -i` would return the probe pod's output in the NetworkPolicy check | Under Windows PowerShell the attached output came back empty, so the check failed with `got ''` | Run the pod, wait for it to finish, read `kubectl logs`, delete it |
 | 17 | 3 | Arguments pass through a PowerShell function unchanged | A bare `--` is swallowed by PowerShell, so kubectl read `-h` as help and never created the pod | Quote it: `'--'` |
 | 18 | 3 | Recording tool: killing ffmpeg is a fine way to stop it | The Part 3 clip lost its last ~20 s (still in ffmpeg's buffers) | Stop with Ctrl+C sent to ffmpeg's console; re-recorded the ending |
+| 19 | 1 | Designed Part 1 around committing the database and files to the site's repository (`.devpanel/dumps`, DevPanel's "Import from Repository", rows 2-3) | The 30 Nov review: data never goes into git; git carries code, data reaches the app through the DevPanel CLI | `--data` / `--replace` send it with `devpanel upload` and start an importer from the repo through the console Command webhook; the plain push ships code only; INVARIANTS I14 and F4, proven by the add-on's tests |
+| 20 | 1 | The importer's heartbeat and its steps could share one temp file when writing the status | An intermittent test failure, "step import-database failed": one `mv` found the temp file already moved by the other writer | One temp file per writer; a test with a 50 ms heartbeat fails on the old code and passes on the fix |
+| 21 | 1 | `git show origin/<branch>:<path>` behaves the same in Git Bash | data.test.js: right after pushing the importer, the add-on said it was missing; Git Bash had rewritten the argument to `origin\main;.devpanel\...` for git.exe | `MSYS_NO_PATHCONV=1` on that one command; footgun in CLAUDE.md and INVARIANTS |
+| 22 | harness | Hook input on stdin is plain JSON | Piping a test payload from Windows PowerShell 5.1 added a UTF-8 BOM, and both hooks failed to parse it | The hooks strip a leading BOM; tests send BOM-prefixed input |
+| 23 | 1 | Guessed the Command webhook's answer (a stub returning `{"logUrl": "https://..."}`) and parsed the first plain `https://` URL | The user's end-to-end run printed "no URL returned" every time: the webhook answers only `{"log_detail": ...}`, slashes JSON-escaped (`https:\/\/`) | The parser reads `log_detail` and unescapes it; the stubs answer with the real shape, escaped and plain (INVARIANTS F14). Lesson: a stub copies a verified response, never a guessed one |
+| 24 | 1 | Made the importer exit non-zero when it refuses to load into a non-empty database | The user's end-to-end run: the deliberate refusal showed as a red Error in the app's Activities | A refusal on purpose writes state=refused and exits 0; the command still exits 1 with the same message; tests check both exit codes |
+| 25 | 1 | Wrote the database backup straight to its final name, let a failure's status drop the backup name, overlaid the files archive without a files backup, and called sudo without checking it works | An independent review comparing with an earlier implementation; confirmed by the user in dp-import.bash | Backups go to `.part`, are checked, then renamed (stale `.part` removed); the failed status keeps `backup=`/`files_backup=` and the command prints `Rollback:` with INSTALL section 9; the files folder is backed up and its contents swapped; `sudo -n true` probe; tests for each, red first |
+
 
 **Part 3: found by reading the chart, not by a failure.** Before installing, the chart's templates showed that its bundled PostgreSQL writes the password in plain text into the StatefulSet and the database URL. The values file turns it off and declares the same pgvector database through `extraObjects`, with the password from the Secret.
 
@@ -38,6 +112,4 @@ and the printed PHP version and web root. What it leaves out are the first versi
 (`--dry-run`, `--no-push`, `--skip-db`, `--skip-files`, `--allow-dirty`, `--no-kit`, `--branch`,
 `--max-mb`, `--old-host`, `--files-dir`) and its dump size check, to keep the demoed command simple.
 
-## Key prompts
-
-- 
+</details>
