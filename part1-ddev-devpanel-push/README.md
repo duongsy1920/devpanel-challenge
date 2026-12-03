@@ -16,6 +16,25 @@ version, which committed the data to git; this folder replaces it.
 
 ## How it works
 
+```mermaid
+flowchart LR
+  subgraph M["My machine (DDEV)"]
+    direction TB
+    m1["ddev devpanel-push<br/>code only"]
+    m2["ddev devpanel-push<br/>--data or --replace<br/>exports the database and files"]
+  end
+  subgraph D["DevPanel app"]
+    direction TB
+    d1["Webhook CD<br/>deploys the code"]
+    d2["The dumps land in /var/www/html,<br/>outside the web root"]
+    d3["dp-import.sh<br/>backs up, imports,<br/>deletes the dumps"]
+  end
+  m1 -->|"git push: code, never data"| d1
+  m2 -->|"1. devpanel upload"| d2
+  m2 -->|"2. Command webhook<br/>with my Command Access Token"| d3
+  d2 -.-> d3
+```
+
 | Where | What |
 |---|---|
 | Your machine, plain push | Adds or refreshes the DevPanel scripts in `.devpanel/`, includes `settings.devpanel.php` from `settings.php`, keeps data out of git (`.gitignore`), commits, pushes. An old repository that still tracks `.devpanel/dumps` stops tracking it. |
