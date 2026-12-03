@@ -1,0 +1,258 @@
+# Default values for the hindsight chart. Layout follows DevPanel's basic-hpa chart: global
+# settings first, then one block per component with a full image string, env, probes, resources.
+#
+# No secret ever goes in this file or in an install's values file (INVARIANTS I16): the API reads
+# the LLM key and the database password from the existing Secret named in secrets.existingSecret.
+#
+# Database: choose exactly one
+#   - postgresql.enabled: true       in-cluster PostgreSQL with pgvector (StatefulSet on Cinder)
+#   - externalDatabase.host: <host>  a database you already have (DevPanel managed PostgreSQL);
+#     needs a one-time admin step first, see README "External database" (INVARIANTS I17)
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Labels added to every object of the release.
+additionalLabels: {}
+# Annotations and labels added to every pod. app.kubernetes.io/* labels are refused by the schema:
+# they select pods, and a wrong one can put a pod under another release's NetworkPolicy (I18).
+podAnnotations: {}
+podAdditionalLabels: {}
+
+imagePullSecrets: []
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+serviceAccount:
+  # One identity for the release's pods instead of the namespace's "default".
+  create: true
+  # Defaults to the release fullname when create is true, to "default" otherwise.
+  name: ""
+  annotations: {}
+  # No pod of this chart calls the Kubernetes API, so no token is mounted.
+  automount: false
+
+secrets:
+  # Name of an existing Secret in the release namespace. Required.
+  existingSecret: ""
+  # Key in that Secret holding the LLM provider's API key.
+  llmApiKeyKey: HINDSIGHT_API_LLM_API_KEY
+
+# Authentication, on by default: the Ingress publishes the UI and the API on the internet, and
+# every retain/reflect call spends the LLM key. Uses Hindsight's own mechanisms (the cluster
+# user cannot create Kong plugins): the api checks "Authorization: Bearer <key>"
+# (ApiKeyTenantExtension), the UI shows a login page that asks for the access key.
+auth:
+  enabled: true
+  # Key in secrets.existingSecret holding the API key: checked by the api, sent by the control
+  # plane and by API clients.
+  apiKeyKey: HINDSIGHT_API_TENANT_API_KEY
+  # Key in secrets.existingSecret holding the key a person types on the UI's login page.
+  uiAccessKeyKey: HINDSIGHT_CP_ACCESS_KEY
+
+# Pod and container security for the api, the control plane and the helm test pods (the images
+# run as uid 1000). Together with securityContext below this meets the Kubernetes Pod Security
+# Standard "restricted": non-root, no privilege escalation, no capabilities, default seccomp.
+podSecurityContext:
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+# NetworkPolicies for the api and the control plane: only this release's own pods and the ingress
+# controller's namespace may connect to them (the namespace is shared with other apps).
+# PostgreSQL's policy is postgresql.networkPolicy.
+networkPolicy:
+  enabled: true
+  # Namespace of the ingress controller whose proxy pods forward the public host to the Services.
+  ingressNamespace: ingress-kong
+
+service:
+  type: ClusterIP
+  annotations: {}
+
+api:
+  replicaCount: 1
+  image:
+    image: ghcr.io/vectorize-io/hindsight-api:1.3.0
+    imagePullPolicy: IfNotPresent
+  port: 8888
+  # Non-secret HINDSIGHT_API_* settings only. Secrets: secrets.* above.
+  env:
+    HINDSIGHT_API_LLM_PROVIDER: anthropic
+    HINDSIGHT_API_LLM_MODEL: claude-haiku-5-5
+  # A node's first pull of the 1.9 GB image and the first database migration are slow (the models
+  # are inside the image). Liveness and readiness wait until this passes: up to 10 minutes (I14).
+  startupProbe:
+    httpGet:
+      path: /health/live
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 60
+  # /health/live does not touch the database: a slow database must never restart the api.
+  livenessProbe:
+    httpGet:
+      path: /health/live
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  # /health checks the database: an api that cannot reach it leaves the Service until it can.
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  # The namespace LimitRange default (100m / 256Mi) is far too small for the api.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 3Gi
+  # The api drains in-flight tasks for about 27 s after SIGTERM.
+  terminationGracePeriodSeconds: 60
+  # Init container that waits until the database accepts connections (pg_isready, using the
+  # postgresql image), so the api does not start, fail and restart while PostgreSQL comes up.
+  waitForDatabase:
+    enabled: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
+
+controlPlane:
+  replicaCount: 1
+  image:
+    image: ghcr.io/vectorize-io/hindsight-control-plane:1.3.0
+    imagePullPolicy: IfNotPresent
+  # The control plane (web UI) listens on 3000 (I13).
+  port: 3000
+  # Non-secret settings only; the control plane gets no Secret at all.
+  env:
+    NODE_ENV: production
+  livenessProbe:
+    tcpSocket:
+      port: http
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    tcpSocket:
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+
+ingress:
+  enabled: true
+  className: kong
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    # HTTPS only: TLS alone does not stop Kong from serving plain HTTP (I15).
+    konghq.com/protocols: https
+    konghq.com/https-redirect-status-code: "301"
+  # Public hostname. Required when the Ingress is enabled.
+  host: ""
+  # TLS Secret cert-manager writes the certificate to. Defaults to <fullname>-tls.
+  tlsSecretName: ""
+  # Paths are fixed by Hindsight, not configurable: / to the control plane (its own /api/*
+  # handlers included), /v1 to the api.
+
+# Used when postgresql.enabled is false.
+externalDatabase:
+  host: ""
+  port: 5432
+  database: hindsight
+  user: hindsight
+  # Secret holding the password. Defaults to secrets.existingSecret.
+  existingSecret: ""
+  passwordKey: postgres-password
+  # libpq sslmode appended to the database URL, e.g. require. Empty: none.
+  sslMode: ""
+
+# In-cluster PostgreSQL with pgvector. Its password is read from secrets.existingSecret.
+postgresql:
+  enabled: false
+  image:
+    image: pgvector/pgvector:0.8.0-pg17
+    imagePullPolicy: IfNotPresent
+  port: 5432
+  database: hindsight
+  user: hindsight
+  passwordKey: postgres-password
+  persistence:
+    # OVH Cinder block storage (ReadWriteOnce).
+    storageClass: csi-cinder-high-speed
+    size: 10Gi
+  # The postgres image starts as root and switches to uid 999; fsGroup makes the volume writable.
+  # The image's postgres user is uid/gid 999. Running as that user from the start (instead of the
+  # image default: start as root, chown, then drop to postgres) needs no capability; fsGroup makes
+  # a fresh volume writable for it.
+  podSecurityContext:
+    fsGroup: 999
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  networkPolicy:
+    # Only this release's api pods (and its backup job) may open a connection to PostgreSQL.
+    enabled: true
+  # Scheduled pg_dump to a separate volume (kept on helm uninstall). Off by default: it creates a
+  # second volume. Restore steps: README, "Backup and restore".
+  backup:
+    enabled: false
+    # Cron schedule, UTC.
+    schedule: "17 2 * * *"
+    # Dumps older than this many days are deleted after a successful backup.
+    retentionDays: 7
+    persistence:
+      storageClass: csi-cinder-high-speed
+      size: 5Gi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+# Images used by `helm test`.
+tests:
+  image: curlimages/curl:8.11.1

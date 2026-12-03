@@ -1,0 +1,9 @@
+# Render-only value set for helm lint / helm template / the render check (tools/lib/checks.js).
+# In-cluster PostgreSQL with pgvector on Cinder, Ingress on. The Secret name is a placeholder:
+# nothing here is installed.
+secrets:
+  existingSecret: hindsight-ci-secrets
+postgresql:
+  enabled: true
+ingress:
+  host: hindsight-ci.example.com

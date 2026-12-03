@@ -1,0 +1,19 @@
+apiVersion: v2
+name: hindsight
+description: >-
+  Hindsight (long-term memory for AI agents) on DevPanel's OVH cluster: API and control plane
+  behind Kong with cert-manager TLS, PostgreSQL with pgvector either in-cluster on Cinder or
+  external (managed). Every secret comes from an existing Secret.
+type: application
+# Chart version: bump on every change to the chart.
+version: 0.1.0
+# Hindsight images the defaults point at (api and control plane are released together).
+appVersion: "1.3.0"
+kubeVersion: ">=1.25.0-0"
+keywords:
+  - hindsight
+  - memory
+  - llm
+  - pgvector
+sources:
+  - https://github.com/vectorize-io/hindsight

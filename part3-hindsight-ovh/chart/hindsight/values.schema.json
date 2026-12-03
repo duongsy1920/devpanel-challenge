@@ -1,0 +1,523 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Hindsight",
+  "description": "Values for the hindsight chart. Helm validates them on lint, template, install and upgrade. Settings that each install must give (existingSecret, ingress host, one database mode) are checked by the templates, so the defaults still validate.",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "k8sName": {
+      "type": "string",
+      "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+      "maxLength": 253
+    },
+    "hostname": {
+      "type": "string",
+      "pattern": "^$|^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z]{2,}$"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "annotation": {
+      "title": "Annotations",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[\\w\\/\\.-]*$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "labels": {
+      "title": "Labels",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[\\w\\/\\.-]*$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "image"
+      ],
+      "properties": {
+        "image": {
+          "title": "Image Name & Tag",
+          "description": "Full name of the container image including a pinned tag. Example: ghcr.io/vectorize-io/hindsight-api:1.3.0",
+          "type": "string",
+          "pattern": "^[^\\s:]+(:[0-9]+)?/?[^\\s:]*:[\\w][\\w.-]{0,127}$"
+        },
+        "imagePullPolicy": {
+          "title": "Image Pull Policy",
+          "type": "string",
+          "enum": [
+            "IfNotPresent",
+            "Always",
+            "Never"
+          ]
+        }
+      }
+    },
+    "env": {
+      "title": "Environment variables",
+      "description": "Plain, non-secret settings (name: value). A name ending in PASSWORD, SECRET, TOKEN or API_KEY is refused: secrets come from secrets.existingSecret (INVARIANTS I16).",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+        "not": {
+          "pattern": "(?i)(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY)$"
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "resources": {
+      "title": "Resources",
+      "type": "object",
+      "properties": {
+        "requests": {
+          "type": "object"
+        },
+        "limits": {
+          "type": "object"
+        }
+      }
+    },
+    "probe": {
+      "title": "Probe",
+      "description": "A Kubernetes probe (httpGet, tcpSocket or exec plus timings).",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "nameOverride": {
+      "title": "Name override",
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "title": "Full name override",
+      "type": "string"
+    },
+    "additionalLabels": {
+      "$ref": "#/definitions/labels",
+      "description": "Added to every object of the release."
+    },
+    "podAnnotations": {
+      "$ref": "#/definitions/annotation"
+    },
+    "podAdditionalLabels": {
+      "title": "Additional pod labels",
+      "description": "app.kubernetes.io/* labels are refused: they select pods, and a wrong one can put a pod under another release's NetworkPolicy (INVARIANTS I18).",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[\\w\\/\\.-]*$",
+        "not": {
+          "pattern": "^app\\.kubernetes\\.io/"
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/definitions/k8sName"
+          }
+        }
+      }
+    },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array"
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "serviceAccount": {
+      "title": "Service account",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "$ref": "#/definitions/k8sName"
+        },
+        "annotations": {
+          "$ref": "#/definitions/annotation"
+        },
+        "automount": {
+          "title": "Mount the API token",
+          "type": "boolean"
+        }
+      }
+    },
+    "secrets": {
+      "title": "Secrets",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "existingSecret",
+        "llmApiKeyKey"
+      ],
+      "properties": {
+        "existingSecret": {
+          "$ref": "#/definitions/k8sName",
+          "title": "Existing Secret",
+          "description": "Name of an existing Secret in the release namespace (required by the templates)."
+        },
+        "llmApiKeyKey": {
+          "title": "LLM API key: Secret key",
+          "type": "string",
+          "pattern": "^[-._a-zA-Z0-9]+$"
+        }
+      }
+    },
+    "auth": {
+      "title": "Authentication",
+      "description": "API key on the api and an access key on the UI's login page, both read from secrets.existingSecret.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "apiKeyKey",
+        "uiAccessKeyKey"
+      ],
+      "properties": {
+        "enabled": {
+          "title": "Require authentication",
+          "type": "boolean"
+        },
+        "apiKeyKey": {
+          "title": "API key: Secret key",
+          "type": "string",
+          "pattern": "^[-._a-zA-Z0-9]+$"
+        },
+        "uiAccessKeyKey": {
+          "title": "UI access key: Secret key",
+          "type": "string",
+          "pattern": "^[-._a-zA-Z0-9]+$"
+        }
+      }
+    },
+    "podSecurityContext": {
+      "type": "object"
+    },
+    "securityContext": {
+      "type": "object"
+    },
+    "networkPolicy": {
+      "title": "NetworkPolicies (api, control plane)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "ingressNamespace"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingressNamespace": {
+          "$ref": "#/definitions/k8sName",
+          "title": "Ingress controller namespace"
+        }
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "ClusterIP",
+            "NodePort",
+            "LoadBalancer"
+          ]
+        },
+        "annotations": {
+          "$ref": "#/definitions/annotation"
+        }
+      }
+    },
+    "api": {
+      "title": "Hindsight API",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "image",
+        "port"
+      ],
+      "properties": {
+        "replicaCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "image": {
+          "$ref": "#/definitions/image"
+        },
+        "port": {
+          "$ref": "#/definitions/port"
+        },
+        "env": {
+          "$ref": "#/definitions/env"
+        },
+        "startupProbe": {
+          "$ref": "#/definitions/probe"
+        },
+        "livenessProbe": {
+          "$ref": "#/definitions/probe"
+        },
+        "readinessProbe": {
+          "$ref": "#/definitions/probe"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "waitForDatabase": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            }
+          }
+        }
+      }
+    },
+    "controlPlane": {
+      "title": "Hindsight control plane (web UI)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "image",
+        "port"
+      ],
+      "properties": {
+        "replicaCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "image": {
+          "$ref": "#/definitions/image"
+        },
+        "port": {
+          "$ref": "#/definitions/port"
+        },
+        "env": {
+          "$ref": "#/definitions/env"
+        },
+        "livenessProbe": {
+          "$ref": "#/definitions/probe"
+        },
+        "readinessProbe": {
+          "$ref": "#/definitions/probe"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        }
+      }
+    },
+    "ingress": {
+      "title": "Domain Configuration",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "title": "Enable",
+          "type": "boolean"
+        },
+        "className": {
+          "title": "Ingress class",
+          "type": "string"
+        },
+        "annotations": {
+          "$ref": "#/definitions/annotation"
+        },
+        "host": {
+          "$ref": "#/definitions/hostname",
+          "title": "Domain"
+        },
+        "tlsSecretName": {
+          "$ref": "#/definitions/k8sName",
+          "title": "TLS Secret"
+        }
+      }
+    },
+    "externalDatabase": {
+      "title": "External PostgreSQL",
+      "description": "Used when postgresql.enabled is false. The database needs pgvector and a schema grant, created once by an admin (INVARIANTS I17).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "$ref": "#/definitions/hostname",
+          "title": "Host"
+        },
+        "port": {
+          "$ref": "#/definitions/port"
+        },
+        "database": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "user": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+$"
+        },
+        "existingSecret": {
+          "$ref": "#/definitions/k8sName"
+        },
+        "passwordKey": {
+          "type": "string",
+          "pattern": "^[-._a-zA-Z0-9]+$"
+        },
+        "sslMode": {
+          "type": "string",
+          "enum": [
+            "",
+            "disable",
+            "allow",
+            "prefer",
+            "require",
+            "verify-ca",
+            "verify-full"
+          ]
+        }
+      }
+    },
+    "postgresql": {
+      "title": "In-cluster PostgreSQL with pgvector",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "$ref": "#/definitions/image"
+        },
+        "port": {
+          "$ref": "#/definitions/port"
+        },
+        "database": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$"
+        },
+        "user": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$"
+        },
+        "passwordKey": {
+          "type": "string",
+          "pattern": "^[-._a-zA-Z0-9]+$"
+        },
+        "persistence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "storageClass": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+            }
+          }
+        },
+        "podSecurityContext": {
+          "type": "object"
+        },
+        "securityContext": {
+          "type": "object"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "backup": {
+          "title": "Scheduled pg_dump backup",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "schedule",
+            "retentionDays",
+            "persistence"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "schedule": {
+              "title": "Cron schedule (UTC)",
+              "type": "string",
+              "pattern": "^(\\S+\\s+){4}\\S+$"
+            },
+            "retentionDays": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "persistence": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "storageClass": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+                }
+              }
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            }
+          }
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

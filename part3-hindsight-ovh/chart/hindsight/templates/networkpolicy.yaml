@@ -1,0 +1,62 @@
+{{- if .Values.networkPolicy.enabled -}}
+# Who may open a connection to the api and to the control plane. The namespace is shared with
+# other apps, so nothing outside this release reaches them except the ingress controller.
+# (PostgreSQL has its own policy in postgresql-networkpolicy.yaml. Kubelet probes come from the
+# node and are not subject to NetworkPolicy.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "hindsight.api.fullname" . }}
+  labels:
+    {{- include "hindsight.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # The UI calls the api; the helm test pods check it.
+        - podSelector:
+            matchLabels:
+              {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "control-plane") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "test") | nindent 14 }}
+        {{- if .Values.ingress.enabled }}
+        # The ingress controller's proxy pods (/v1 on the public host).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace | quote }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "hindsight.controlPlane.fullname" . }}
+  labels:
+    {{- include "hindsight.componentLabels" (dict "root" . "component" "control-plane") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "control-plane") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "test") | nindent 14 }}
+        {{- if .Values.ingress.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace | quote }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+{{- end }}

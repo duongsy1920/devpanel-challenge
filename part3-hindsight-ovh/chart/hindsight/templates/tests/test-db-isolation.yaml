@@ -1,0 +1,47 @@
+{{- if and .Values.postgresql.enabled .Values.postgresql.networkPolicy.enabled -}}
+# helm test, runs second (weight 1): a pod that is not an api pod gets no answer from PostgreSQL
+# (NetworkPolicy). pg_isready exits 2 for "no response". That alone would also pass with the
+# database down, so test-connection runs first and proves the api reaches it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "hindsight.fullname" . }}-test-db-isolation
+  labels:
+    {{- include "hindsight.componentLabels" (dict "root" . "component" "test") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-weight": "1"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "hindsight.serviceAccountName" . }}
+  automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+  enableServiceLinks: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: test
+      image: {{ .Values.postgresql.image.image | quote }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      command:
+        - sh
+        - -c
+        - |
+          pg_isready -h {{ include "hindsight.postgresql.fullname" . }} -p {{ .Values.postgresql.port }} -U {{ .Values.postgresql.user }} -d {{ .Values.postgresql.database }} -t 8
+          rc=$?
+          if [ "$rc" -eq 2 ]; then echo "PASS: no response from PostgreSQL outside the api pods"; exit 0; fi
+          echo "FAIL: pg_isready exit $rc: a pod outside the api reached PostgreSQL. Is the NetworkPolicy enforced?"
+          exit 1
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+{{- end }}

@@ -87,7 +87,8 @@ function isGuardrailPath(p, cwd) {
 // script that calls kubectl or helm.
 const CLUSTER_SCRIPTS = Object.freeze({
   'part2-kong-error-page/test-error-page.ps1': 'scales the test site to 0 replicas and back (kubectl scale)',
-  'part3-hindsight-ovh/create-secrets.ps1': 'creates or updates the hindsight-secrets Secret (kubectl apply)',
+  'part3-hindsight-ovh/create-secrets.ps1': 'creates or updates the Secret of a release, hindsight-secrets by default (kubectl apply)',
+  'part3-hindsight-ovh/restore-backup.ps1': 'stops the api of a release, replaces its database from a backup dump and starts it again (K scale, K apply)',
   'part3-hindsight-ovh/test-hindsight.ps1': 'deletes the PostgreSQL pod and runs a probe pod (K delete, K run)',
 });
 const READONLY_SCRIPTS = Object.freeze({});

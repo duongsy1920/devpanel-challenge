@@ -1,0 +1,60 @@
+# helm test, runs first (weight 0): the api answers /health (200 only when it reaches its
+# database) and the control plane answers on its port (I13). curl -f fails on 4xx/5xx; the control
+# plane's redirect from / to its dashboard (or its login page) counts as an answer. With auth on:
+# the api refuses a request without the key (401) and accepts one with it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "hindsight.fullname" . }}-test-connection
+  labels:
+    {{- include "hindsight.componentLabels" (dict "root" . "component" "test") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ include "hindsight.serviceAccountName" . }}
+  automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+  enableServiceLinks: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: test
+      image: {{ .Values.tests.image | quote }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      command:
+        - sh
+        - -c
+        - |
+          set -e
+          curl -fsS -m 10 -o /dev/null -w 'api /health: HTTP %{http_code}\n' http://{{ include "hindsight.api.fullname" . }}:{{ .Values.api.port }}/health
+          curl -fsS -m 10 -o /dev/null -w 'control plane /: HTTP %{http_code}\n' http://{{ include "hindsight.controlPlane.fullname" . }}:{{ .Values.controlPlane.port }}/
+          {{- if .Values.auth.enabled }}
+          code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' http://{{ include "hindsight.api.fullname" . }}:{{ .Values.api.port }}/v1/default/banks)
+          echo "api /v1 without the key: HTTP $code"
+          [ "$code" = 401 ] || { echo "FAIL: expected 401 without the API key"; exit 1; }
+          printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" > /tmp/auth.curl
+          curl -fsS -m 10 -K /tmp/auth.curl -o /dev/null -w 'api /v1 with the key: HTTP %{http_code}\n' http://{{ include "hindsight.api.fullname" . }}:{{ .Values.api.port }}/v1/default/banks
+          {{- end }}
+      {{- if .Values.auth.enabled }}
+      env:
+        # The API key, by secretKeyRef (I16); passed to curl through a config file, not argv.
+        - name: API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "hindsight.secretName" . }}
+              key: {{ .Values.auth.apiKeyKey }}
+      {{- end }}
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi

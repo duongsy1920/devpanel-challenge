@@ -6,17 +6,21 @@
   1. the api, control plane and PostgreSQL pods are ready
   2. the database volume is Bound on csi-cinder-high-speed
   3. HTTPS works with a valid certificate, and plain HTTP redirects to HTTPS
+     authentication: the API answers 401 without its key, the UI's own API 401 without a login
+     (the key is read from the release's Secret into memory and never printed)
   4. retain: a fact with a random code word is stored in a fresh test bank
   5. recall: searching for it returns the code word
   6. reflect: the LLM answers with the code word
   With -Full (changes the cluster):
   7. after deleting the PostgreSQL pod, the fact is still there
   8. a pod that is not part of Hindsight cannot reach PostgreSQL (NetworkPolicy)
+  9. nor the api, when the release has a NetworkPolicy for it (our own chart)
   The test bank is always deleted at the end.
 
 .EXAMPLE
   .\test-hindsight.ps1
   .\test-hindsight.ps1 -Full
+  .\test-hindsight.ps1 -Release hindsight2 -HostName hindsight02.devpanel.app -Full
 #>
 param(
   [string]$Context   = 'prod@ovh-mks',
@@ -25,6 +29,8 @@ param(
   [string]$HostName  = 'hindsight01.devpanel.app',
   # Kong's public IP. Requests go straight to it, so a flaky local DNS cannot fail the test.
   [string]$KongIp    = '51.81.200.179',
+  # The Secret holding HINDSIGHT_API_TENANT_API_KEY (chart value secrets.existingSecret).
+  [string]$SecretName = "$Release-secrets",
   [switch]$Full
 )
 # kubectl writes harmless warnings to stderr; under 'Stop' Windows PowerShell 5.1 would abort on
@@ -43,12 +49,23 @@ function Write-Check([bool]$ok, [string]$text) {
 
 function K { kubectl --context $Context -n $Namespace @args 2>$null }
 
+# The API key, when the release has one: from the Secret straight into a header file that curl
+# reads (-H @file), so it is never printed and never on a command line. Removed at the end.
+$script:authFile = $null
+$keyB64 = K get secret $SecretName -o jsonpath='{.data.HINDSIGHT_API_TENANT_API_KEY}'
+if ($keyB64) {
+  $script:authFile = [IO.Path]::GetTempFileName()
+  [IO.File]::WriteAllText($script:authFile, 'Authorization: Bearer ' + [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($keyB64)))
+}
+$keyB64 = $null
+
 # One call to the public API. The JSON body goes through a file: Windows PowerShell 5.1 mangles
-# quotes in arguments passed to curl.exe.
-function Invoke-Api([string]$method, [string]$path, $body) {
+# quotes in arguments passed to curl.exe. -NoKey sends the request without the API key.
+function Invoke-Api([string]$method, [string]$path, $body, [switch]$NoKey) {
   $out = [IO.Path]::GetTempFileName()
   $curlArgs = @('-s', '-m', '180', '--resolve', "${HostName}:443:${KongIp}", '-X', $method,
             '-o', $out, '-w', '%{http_code}', "$base$path")
+  if ($script:authFile -and -not $NoKey) { $curlArgs += @('-H', "@$($script:authFile)") }
   if ($body) {
     $in = [IO.Path]::GetTempFileName()
     [IO.File]::WriteAllText($in, ($body | ConvertTo-Json -Depth 5 -Compress))
@@ -83,6 +100,16 @@ Write-Check ($tls -match '^(200|307|308) 0$') "HTTPS answers with a valid certif
 $http = curl.exe -s -o NUL -m 30 --resolve "${HostName}:80:${KongIp}" -w '%{http_code} %{redirect_url}' "http://$HostName/"
 Write-Check ($http -match '^30[1278] https://') "plain HTTP redirects to HTTPS (got '$http')"
 
+# Authentication: without the key the API refuses, and so does the UI's own API without a login.
+if ($script:authFile) {
+  $r = Invoke-Api GET '/v1/default/banks' $null -NoKey
+  Write-Check ($r.Code -eq 401) "the API refuses a request without the API key (HTTP $($r.Code))"
+  $r = Invoke-Api GET '/api/banks' $null -NoKey
+  Write-Check ($r.Code -eq 401) "the UI's API refuses a request without a login (HTTP $($r.Code))"
+} else {
+  Write-Host "[NOTE] Secret $SecretName has no HINDSIGHT_API_TENANT_API_KEY entry, so authentication is OFF for this release and anyone with the URL can use it." -ForegroundColor Yellow
+}
+
 try {
   # 4. Retain
   $r = Invoke-Api POST "/v1/default/banks/$bank/memories" @{ items = @(@{ content = "The test code word for this Hindsight deployment is $code." }) }
@@ -116,12 +143,26 @@ try {
     $probe = K logs np-test
     K delete pod np-test --ignore-not-found | Out-Null
     Write-Check ("$probe" -match 'no response') "a pod outside Hindsight cannot reach PostgreSQL (got '$("$probe".Trim())')"
+
+    # 9. NetworkPolicy on the api (our own chart; the official chart has none): the same outsider
+    # gets no connection to the api Service either. curl prints 000 when it cannot connect.
+    if (K get networkpolicy "$Release-api" -o name) {
+      K delete pod np-test-api --ignore-not-found | Out-Null
+      K run np-test-api --restart=Never --image=curlimages/curl:8.11.1 --command '--' curl -s -m 8 -o /dev/null -w '%{http_code}' "http://$Release-api:8888/health" | Out-Null
+      $deadline = (Get-Date).AddSeconds(120)
+      do { Start-Sleep 3; $phase = K get pod np-test-api -o jsonpath='{.status.phase}' }
+      while ($phase -notin 'Succeeded', 'Failed' -and (Get-Date) -lt $deadline)
+      $probe = K logs np-test-api
+      K delete pod np-test-api --ignore-not-found | Out-Null
+      Write-Check ("$probe".Trim() -eq '000') "a pod outside Hindsight cannot reach the api (got HTTP '$("$probe".Trim())')"
+    }
   }
 }
 finally {
   # Always remove the test bank, even if a check failed or the run was interrupted.
   $d = Invoke-Api DELETE "/v1/default/banks/$bank" $null
   Write-Host "Deleted test bank $bank (HTTP $($d.Code))"
+  if ($script:authFile) { Remove-Item $script:authFile -Force }
 }
 
 if ($script:failed) { Write-Host "$($script:failed) check(s) failed." -ForegroundColor Red }

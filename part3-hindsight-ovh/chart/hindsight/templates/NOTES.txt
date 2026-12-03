@@ -1,0 +1,54 @@
+Hindsight {{ .Chart.AppVersion }} is installed: release {{ .Release.Name }}, namespace {{ .Release.Namespace }}.
+{{- $ns := .Release.Namespace }}
+{{- $api := include "hindsight.api.fullname" . }}
+{{- $cp := include "hindsight.controlPlane.fullname" . }}
+
+1. Where to reach it
+{{- if .Values.ingress.enabled }}
+  UI:  https://{{ .Values.ingress.host }}/
+  API: https://{{ .Values.ingress.host }}/v1/
+  Plain HTTP answers 301 to HTTPS. cert-manager ({{ index .Values.ingress.annotations "cert-manager.io/cluster-issuer" | default "see ingress.annotations" }}) writes the certificate
+  to Secret {{ include "hindsight.tlsSecretName" . }}; a browser warning in the first minute means it is still being issued.
+{{- else }}
+  No Ingress. From your machine:
+  kubectl -n {{ $ns }} port-forward svc/{{ $cp }} {{ .Values.controlPlane.port }}:{{ .Values.controlPlane.port }}
+  then open http://127.0.0.1:{{ .Values.controlPlane.port }}/
+{{- end }}
+
+2. Wait for it (a node's first pull of the 1.9 GB api image and the first database migration take a few minutes)
+  kubectl -n {{ $ns }} rollout status deployment/{{ $api }} --timeout=10m
+  kubectl -n {{ $ns }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+3. Test it
+  helm test {{ .Release.Name }} -n {{ $ns }}
+
+4. Database
+{{- if .Values.postgresql.enabled }}
+{{- $pg := include "hindsight.postgresql.fullname" . }}
+  In-cluster PostgreSQL with pgvector: pod {{ $pg }}-0, data on PVC data-{{ $pg }}-0
+  ({{ .Values.postgresql.persistence.storageClass | default "default storage class" }}, {{ .Values.postgresql.persistence.size }}). Only this release's api pods can connect (NetworkPolicy {{ $pg }}).
+  helm uninstall keeps the PVC, so the data survives a reinstall. To delete the data as well:
+  kubectl -n {{ $ns }} delete pvc data-{{ $pg }}-0
+{{- else }}
+  External PostgreSQL {{ .Values.externalDatabase.host }}:{{ .Values.externalDatabase.port }}, database {{ .Values.externalDatabase.database }}, user {{ .Values.externalDatabase.user }};
+  the api reads its password from Secret {{ include "hindsight.db.secretName" . }}, key {{ .Values.externalDatabase.passwordKey }}.
+
+  ONE-TIME ADMIN STEP, before the api can start. On DevPanel's managed PostgreSQL the application
+  user can neither create the pgvector extension nor create tables in schema public, and Hindsight
+  needs both for its migrations. Connect as the ADMIN user to database {{ .Values.externalDatabase.database }} and run:
+
+    CREATE EXTENSION IF NOT EXISTS vector;
+    GRANT USAGE, CREATE ON SCHEMA public TO {{ .Values.externalDatabase.user }};
+
+  The password is placed into the database URL without encoding: it must be URL-safe
+  (letters and digits only is safest).
+{{- end }}
+
+5. Authentication
+{{- if .Values.auth.enabled }}
+  The UI asks for the access key, the API for "Authorization: Bearer <API key>". Both are in Secret
+  {{ include "hindsight.secretName" . }} (keys {{ .Values.auth.uiAccessKeyKey }} and {{ .Values.auth.apiKeyKey }}). Copy one without showing it (PowerShell):
+  [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((kubectl -n {{ $ns }} get secret {{ include "hindsight.secretName" . }} -o jsonpath='{.data.{{ .Values.auth.uiAccessKeyKey }}}'))) | Set-Clipboard
+{{- else }}
+  OFF (auth.enabled=false): anyone who can reach the URL can use the UI and the API, and spend the LLM key.
+{{- end }}
