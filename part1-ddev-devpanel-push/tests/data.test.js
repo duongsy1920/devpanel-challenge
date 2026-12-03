@@ -24,7 +24,7 @@ function prepare({ plainPush = true, conf = true, trackedDumps = false, deployed
   if (oldImporter) {
     // The branch the app deploys carries an importer from an older add-on version.
     const f = path.join(sb.site, '.devpanel', 'dp-import.bash');
-    fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^IMPORTER_VERSION=1$/m, 'IMPORTER_VERSION=0'));
+    fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^IMPORTER_VERSION=\d+$/m, 'IMPORTER_VERSION=1'));
     git(sb.site, 'commit', '-q', '-am', 'older importer');
     git(sb.site, 'push', '-q', 'origin', 'HEAD');
   }
@@ -201,7 +201,7 @@ describe('--data: stops before exporting anything', () => {
   });
   it('when the branch on origin carries an older importer', () => {
     prepare({ oldImporter: true });
-    stoppedEarly(data(), /does not have importer 1.*ddev devpanel-push/);
+    stoppedEarly(data(), /does not have importer 2.*ddev devpanel-push/);
   });
   it('without a target: run --setup', () => {
     prepare({ conf: false });
@@ -348,14 +348,14 @@ describe('--replace', () => {
     assert.match(r.stderr, /terminal/);
     assert.deepStrictEqual(calls('ddev'), []);
   });
-  it('a failure after the DROP prints a Rollback line with both backup names and the INSTALL section', () => {
+  it('a failure after the DROP prints a Rollback line with both backup names and the one command that restores them', () => {
     prepare({ tables: ['node', 'users'] });
     fs.writeFileSync(path.join(sb.app, 'web', 'sites', 'default', 'files', 'app-only.txt'), 'x');
     fs.writeFileSync(path.join(sb.db, 'import-fails'), '');
     const r = replace(APP_HOST);
     assert.strictEqual(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /failed at step import-database/);
-    assert.match(r.stderr, /Rollback: .*\.logs\/backup-before-replace-\d{8}-\d{6}\.sql\.gz.*\.logs\/files-before-replace-\d{8}-\d{6}\.tgz.*INSTALL\.md section 9/);
+    assert.match(r.stderr, /Rollback: .*\.logs\/backup-before-replace-(\d{8}-\d{6})\.sql\.gz.*\.logs\/files-before-replace-\1\.tgz.*\n.*Code Server terminal: sh \/var\/www\/html\/\.devpanel\/dp-restore\.sh \1$/m);
     assert.strictEqual(calls('curl').filter(isWebhook).length, 2, 'state=error is final: the cleanup call is sent');
     assert.deepStrictEqual(statusFiles(), []);
   });
@@ -373,6 +373,8 @@ describe('--replace', () => {
     assert.strictEqual(jobOf().mode, 'replace');
     assert.match(r.stdout, /Backup of the previous database on the app: \.logs\/backup-before-replace-\d{8}-\d{6}\.sql\.gz/);
     assert.match(r.stdout, /Backup of the previous files on the app: \.logs\/files-before-replace-\d{8}-\d{6}\.tgz/);
+    const t = /backup-before-replace-(\d{8}-\d{6})/.exec(r.stdout)[1];
+    assert.match(r.stdout, new RegExp(`To undo it, in the app's Code Server terminal: sh /var/www/html/\.devpanel/dp-restore\.sh ${t}$`, 'm'));
     assert.ok(!fs.existsSync(path.join(sb.app, 'web', 'sites', 'default', 'files', 'app-only.txt')), 'files only on the app are gone');
     const backups = fs.readdirSync(path.join(sb.app, '.logs')).filter((f) => f.startsWith('backup-before-replace-'));
     assert.strictEqual(backups.length, 1);

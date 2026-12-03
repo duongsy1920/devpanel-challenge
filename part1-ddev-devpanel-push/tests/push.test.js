@@ -12,7 +12,7 @@ afterEach(() => sb.cleanup());
 
 const push = (...args) => sb.run(path.join(sb.site, '.ddev', 'commands', 'host', 'devpanel-push'), args);
 const remoteFiles = () => git(sb.site, 'ls-tree', '-r', '--name-only', 'origin/main').trim().split('\n');
-const KIT_FILES = ['config.yml', 'dp-import.bash', 'dp-import.sh', 'init.sh', 're-config.sh', 'settings.devpanel.php'];
+const KIT_FILES = ['config.yml', 'dp-import.bash', 'dp-import.sh', 'dp-restore.sh', 'init.sh', 're-config.sh', 'settings.devpanel.php'];
 
 describe('plain push', () => {
   it('ships the kit, the .gitignore lines and the settings include; nothing under .devpanel/dumps', () => {
@@ -25,12 +25,13 @@ describe('plain push', () => {
     for (const f of KIT_FILES) assert.ok(files.includes(`.devpanel/${f}`), `.devpanel/${f} pushed`);
     assert.deepStrictEqual(files.filter((f) => f.startsWith('.devpanel/dumps')), []);
     const ignore = git(sb.site, 'show', 'origin/main:.gitignore').split('\n');
-    for (const line of ['/.devpanel/dumps/', '/dp-*-job.txt', '/dp-*-db.sql.gz', '/dp-*-files.tgz', '/web/dp-import-status/']) {
+    for (const line of ['/.devpanel/dumps/', '/dp-*-job.txt', '/dp-*-db.sql.gz', '/dp-*-files.tgz', '/web/dp-import-status/',
+      '/.devpanel/salt.txt', '/web/cli-logs/']) {
       assert.ok(ignore.includes(line), `.gitignore has ${line}`);
     }
     assert.match(git(sb.site, 'show', 'origin/main:web/sites/default/settings.php'), /settings\.devpanel\.php/);
     const modes = git(sb.site, 'ls-tree', 'origin/main', '.devpanel/').trim().split('\n');
-    for (const f of ['init.sh', 're-config.sh', 'dp-import.sh', 'dp-import.bash']) {
+    for (const f of ['init.sh', 're-config.sh', 'dp-import.sh', 'dp-import.bash', 'dp-restore.sh']) {
       assert.ok(modes.some((l) => l.startsWith('100755') && l.endsWith(`.devpanel/${f}`)), `${f} is executable`);
     }
     assert.deepStrictEqual(sb.calls_().map((c) => c.name), [], 'no ddev, devpanel or curl call: code only');
@@ -112,11 +113,13 @@ describe('the add-on as shipped', () => {
       assert.doesNotMatch(fs.readFileSync(path.join(ADDON, f), 'utf8'), /at the latest|within an hour|after an hour|longer than an hour/i, f);
     }
   });
-  it('INSTALL.md section 9, which the Rollback line points to, restores both backups the importer writes', () => {
+  it('INSTALL.md section 9 shows the same restore command the add-on prints after a --replace', () => {
     const text = fs.readFileSync(path.join(ADDON, 'INSTALL.md'), 'utf8');
     const section = (text.split(/^## 9\. Roll back$/m)[1] || '').split(/^## /m)[0];
-    assert.match(section, /backup-before-replace-/, 'database backup');
-    assert.match(section, /files-before-replace-/, 'files backup');
+    const printed = /printf '(sh \S+dp-restore\.sh) %s'/.exec(fs.readFileSync(path.join(ADDON, 'devpanel-push', 'lib', 'remote.sh'), 'utf8'));
+    assert.ok(printed, 'remote.sh prints a restore command');
+    assert.ok(section.includes(`${printed[1]} 2`), `section 9 shows ${printed[1]} <time stamp>`);
+    assert.ok(fs.existsSync(path.join(ADDON, 'devpanel-push', 'drupal', 'dp-restore.sh')), 'the kit has the script');
   });
   it('install.yaml installs every file under commands/ and devpanel-push/', () => {
     const listed = fs.readFileSync(path.join(ADDON, 'install.yaml'), 'utf8');
