@@ -16,6 +16,25 @@ version, which committed the data to git; this folder replaces it.
 
 ## How it works
 
+```mermaid
+flowchart LR
+  subgraph M["My machine (DDEV)"]
+    direction TB
+    m1["ddev devpanel-push<br/>code only"]
+    m2["ddev devpanel-push<br/>--data or --replace<br/>exports the database and files"]
+  end
+  subgraph D["DevPanel app"]
+    direction TB
+    d1["Webhook CD<br/>deploys the code"]
+    d2["The dumps land in /var/www/html,<br/>outside the web root"]
+    d3["dp-import.sh<br/>backs up, imports,<br/>deletes the dumps"]
+  end
+  m1 -->|"git push: code, never data"| d1
+  m2 -->|"1. devpanel upload"| d2
+  m2 -->|"2. Command webhook<br/>with my Command Access Token"| d3
+  d2 -.-> d3
+```
+
 | Where | What |
 |---|---|
 | Your machine, plain push | Adds or refreshes the DevPanel scripts in `.devpanel/`, includes `settings.devpanel.php` from `settings.php`, keeps data out of git (`.gitignore`), commits, pushes. An old repository that still tracks `.devpanel/dumps` stops tracking it. |
@@ -36,8 +55,14 @@ version, which committed the data to git; this folder replaces it.
 - Progress and result go to `https://<app>/dp-import-status/<job>.txt`. The job id is 128 random bits,
   and the file holds only the state, step, counts and backup file name. The add-on polls it every 3 s,
   prints the result, then calls the webhook again: a run without a job deletes the status files. The
-  add-on waits until the URL answers 404. If that never happens (machine off, Ctrl+C), every importer
+  add-on waits until the URL answers 404. That second call goes out only after a final state (ok,
+  error, refused) was read: it runs the same importer, so sent earlier it could start a waiting import
+  itself. Without a final state, or if the machine is off or the run is interrupted, every importer
   run deletes status files and stray uploads older than one hour.
+- A webhook call without an answer (timeout, dropped connection, 5xx) may still have reached the app,
+  so the add-on reads the status file anyway; only a 4xx answer means nothing was imported. Importer
+  runs never overlap: a lock in `.logs/`, touched by the heartbeat, so only a lock untouched for two
+  hours counts as left behind by a killed run. The heartbeat stops as soon as its importer is gone.
 - Uploads land in the app root, `/var/www/html`, outside the web root `/var/www/html/web`, under the same
   random names. The importer moves them to a private folder at once and deletes them at the end.
 - The Command Access Token is read from `~/.devpanel/cmd-token.txt` and handed to curl as a config on

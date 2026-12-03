@@ -20,7 +20,8 @@ LOG_NAME="dp-import-$(date -u +%Y%m%d-%H%M%S)-$$.log"
 exec >>"$LOGS/$LOG_NAME" 2>&1
 echo "== dp-import $IMPORTER_VERSION started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# One run at a time; a lock older than two hours was left by a killed run.
+# One run at a time. The heartbeat touches the lock, so a lock untouched for two hours was left by a killed
+# run; its age alone would also count an import that is still running after two hours as left behind.
 LOCK="$LOGS/dp-import.lock"
 if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +120)" ]; then rmdir "$LOCK"; fi
 if ! mkdir "$LOCK" 2>/dev/null; then echo "another import is running: nothing done"; exit 0; fi
@@ -127,8 +128,15 @@ refuse() {
 }
 trap 'fail "step $STEP failed (exit $?); details in .logs/$LOG_NAME on the app"' ERR
 step start
-# Heartbeat: a step can take minutes (a large import); a stale beat tells the add-on the importer died.
-( trap - ERR EXIT; while sleep "$BEAT"; do . "$WORK/state" 2>/dev/null && render 2>/dev/null || true; done ) &
+# Heartbeat: a step can take minutes (a large import); a stale beat tells the add-on the importer died, and
+# a fresh lock tells the next run this one is alive. If the importer is killed (kill -9, out of memory) this
+# subshell is left behind: it stops at once, or it would keep the lock fresh and block every later import.
+( trap - ERR EXIT
+  while sleep "$BEAT"; do
+    kill -0 $$ 2>/dev/null || exit 0
+    touch -c "$LOCK" 2>/dev/null || true
+    . "$WORK/state" 2>/dev/null && render 2>/dev/null || true
+  done ) &
 HB=$!
 
 [ "${J[version]:-}" = "$JOB_FORMAT" ] || fail "job format ${J[version]:-unknown} is not supported by importer $IMPORTER_VERSION: run ddev devpanel-push (code) and wait for the deploy"

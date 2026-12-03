@@ -89,9 +89,10 @@ WORKDIR=".devpanel/dumps"
 JOB=""
 STATUS_TMP=""
 LOG_URL=""
+FINAL=0   # 1 once the status file showed a final state (ok, error, refused)
 
 ship_data() {
-  local jobmode=load rc=0
+  local jobmode=load rc=0 wh=0
   [ "$1" = replace ] && jobmode=replace
   preflight_data
   [ "$jobmode" != replace ] || confirm_replace
@@ -102,10 +103,20 @@ ship_data() {
   export_data "$jobmode"
   upload_data
   echo "==> Starting the import on the app (console Command webhook)"
-  call_webhook || die "the Command webhook call failed (above): nothing was imported. The uploads stay in the app root until the next importer run, which deletes uploads older than one hour."
+  call_webhook || wh=$?
+  # Only a 4xx answer proves the console did not take the command. Without an answer (a timeout, a dropped
+  # connection, a 5xx) the import may be running: the status file says what happened.
+  [ "$wh" != 2 ] || die "the console refused the Command webhook call (above): nothing was imported. The uploads stay in the app root until the next importer run, which deletes uploads older than one hour."
+  [ "$wh" = 0 ] || echo "    No answer from the console (above): the import may have started anyway; reading its status file." >&2
   echo "    Webhook log, a pointer only (public, often empty; the importer prints nothing): ${LOG_URL:-no log_detail in the answer}"
   wait_for_result || rc=1
-  delete_status
+  # The cleanup call runs the same importer. Sent before a final state, it could find this job's upload
+  # still waiting and start the import itself, after this command reported that nothing happened.
+  if [ "$FINAL" = 1 ]; then
+    delete_status
+  else
+    echo "The result is unknown: the import may still start, or still be running, on the app. No cleanup call was sent, since it would run the same importer; see .logs/dp-import-*.log on the app (Code Server). The next importer run deletes this status file once it is older than one hour." >&2
+  fi
   return "$rc"
 }
 
@@ -202,22 +213,26 @@ upload_data() {
 
 # The token reaches curl as a config on stdin, from the printf builtin: never as an argument (visible
 # to every process on the machine), never in a file, never in the output.
+# Returns 0 when the console took the command; 2 when it was not taken (a 4xx answer, or no valid token, so
+# nothing was sent); 1 without an answer (timeout, dropped connection, 5xx), when the command may have run.
 call_webhook() {
-  local token="" resp bad='[[:space:]"\\]'
+  local token="" resp rc=0 bad='[[:space:]"\\]' refused='returned error: 4[0-9][0-9]'
   IFS= read -r token < "$TOKEN_FILE" || true
   token="${token%$'\r'}"
   if [ -z "$token" ] || [[ $token =~ $bad ]]; then
     echo "Error: $TOKEN_FILE must hold only the Command Access Token, on one line." >&2
-    return 1
+    return 2
   fi
-  if ! resp="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
-      | curl -sS --fail-with-body --max-time 60 -K - -X POST -H 'Content-Type: application/json' \
-          --data "{\"command\":\"$DP_COMMAND\"}" "$DP_CONSOLE/webhooks/applications/$APP/command" 2>&1)"; then
-    token=""
-    printf '%s\n' "$resp" | head -n 3 >&2
-    return 1
-  fi
+  resp="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+    | curl -sS --fail-with-body --max-time 60 -K - -X POST -H 'Content-Type: application/json' \
+        --data "{\"command\":\"$DP_COMMAND\"}" "$DP_CONSOLE/webhooks/applications/$APP/command" 2>&1)" || rc=$?
   token=""
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "$resp" | head -n 3 >&2
+    # --fail-with-body: an HTTP error answer is exit 22 with curl's "The requested URL returned error: <code>".
+    if [ "$rc" = 22 ] && [[ $resp =~ $refused ]]; then return 2; fi
+    return 1
+  fi
   # The webhook answers at once with only {"log_detail": "<URL ending in /cli-logs/<time>.log>"}, slashes
   # sometimes JSON-escaped (https:\/\/...). A pointer, often empty or 404: the result is the status file.
   LOG_URL="$(printf '%s' "$resp" | tr -d '\r\n' \
@@ -261,6 +276,9 @@ wait_for_result() {
       if [ "$(st step)" != "$step" ]; then step="$(st step)"; echo "    $step"; fi
       if [ "$(st beat)" != "$beat" ]; then beat="$(st beat)"; beat_at="$now"; fi
       case "$(st state)" in
+        ok|error|refused) FINAL=1 ;;
+      esac
+      case "$(st state)" in
         ok)
           echo "Import OK: $(st tables) tables, $(st files) files (importer $(st importer), mode $(st mode))."
           backup="$(st backup)"
@@ -295,12 +313,15 @@ wait_for_result() {
 
 # The status file is public: after the final read, a run without a job deletes it; confirm it is gone.
 delete_status() {
-  local url="$APP_URL/dp-import-status/$JOB.txt" end
+  local url="$APP_URL/dp-import-status/$JOB.txt" end wh=0
   echo "==> Deleting the status file on the app"
-  if ! call_webhook >/dev/null; then
-    echo "Warning: the cleanup call failed; the importer deletes status files older than one hour on its next run." >&2
+  call_webhook >/dev/null || wh=$?
+  if [ "$wh" = 2 ]; then
+    echo "Warning: the console refused the cleanup call; the importer deletes status files older than one hour on its next run." >&2
     return 0
   fi
+  # Without an answer the cleanup may have run all the same: the status URL tells.
+  [ "$wh" = 0 ] || echo "    No answer from the console (above): checking whether the cleanup ran anyway." >&2
   end=$(( $(date +%s) + ${DP_CLEANUP_TIMEOUT:-120} ))
   while [ "$(date +%s)" -le "$end" ]; do
     if [ "$(app_get "$STATUS_TMP" "$url")" = 404 ]; then echo "    deleted"; return 0; fi

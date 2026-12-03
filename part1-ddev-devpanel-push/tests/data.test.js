@@ -65,6 +65,8 @@ case "$url" in
     [ ! -f "${posix(sb.root)}/webhook-fails" ] || { echo '{"message":"Unauthorized"}'; echo 'curl: (22) The requested URL returned error: 401' >&2; exit 22; }
     ( cd "$FAKE_APP_ROOT" && DB_HOST=db DB_PORT=3306 DB_USER=site DB_PASSWORD=pw DB_NAME=site DP_IMPORT_BEAT=1 sh .devpanel/dp-import.sh )
     echo "$?" >> "${posix(sb.root)}/importer-exit"   # one line per webhook run: the import, then the cleanup
+    # The console ran the command, but its answer never arrived (curl's timeout).
+    [ ! -f "${posix(sb.root)}/webhook-no-answer" ] || { echo 'curl: (28) Operation timed out after 60000 milliseconds with 0 bytes received' >&2; exit 28; }
     # The real answer (first webhook test, 30 Nov): only log_detail, here with JSON-escaped slashes.
     echo '{"log_detail": "https:\\/\\/console.devpanel.com\\/cli-logs\\/20261201-172918.log"}' ;;
   */dp-import-status/*)
@@ -82,7 +84,9 @@ function scriptedCurl(responses) {
 out=""; prev=""; url=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; url="$a"; done
 case "$url" in
-  */command) echo '{"log_detail": "https://console.devpanel.com/cli-logs/20261201-172919.log"}' ;;
+  */command) [ ! -f "${posix(sb.root)}/webhook-no-answer" ] || { echo 'curl: (28) Operation timed out after 60000 milliseconds with 0 bytes received' >&2; exit 28; }
+             [ ! -f "${posix(sb.root)}/webhook-no-answer-once" ] || { rm -f "${posix(sb.root)}/webhook-no-answer-once"; echo 'curl: (28) Operation timed out after 60000 milliseconds with 0 bytes received' >&2; exit 28; }
+             echo '{"log_detail": "https://console.devpanel.com/cli-logs/20261201-172919.log"}' ;;
   */dp-import-status/*)
     q="${posix(q)}"; next="$(ls "$q" | head -n 1)"
     tail -n +2 "$q/$next" > "$out"; head -n 1 "$q/$next" | tr -d '\\n'
@@ -243,9 +247,11 @@ describe('--data: failures are reported, cleaned up, and exit 1', () => {
     const r = data();
     assert.strictEqual(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /stopped responding at step import-database/);
-    assert.strictEqual(calls('curl').filter(isWebhook).length, 2, 'the cleanup call is sent');
+    // The cleanup call runs the same importer: without a final state it could start an import of its own.
+    assert.strictEqual(calls('curl').filter(isWebhook).length, 1, 'no cleanup call without a final state');
+    assert.match(r.stderr, /result is unknown/);
   });
-  it('an import that never starts is reported with what to check', () => {
+  it('an import that never starts is reported with what to check, and no second call is sent', () => {
     prepare();
     scriptedCurl([{ code: 404 }]);
     const r = data();
@@ -253,15 +259,64 @@ describe('--data: failures are reported, cleaned up, and exit 1', () => {
     assert.match(r.stderr, /did not start/);
     assert.match(r.stderr, /dp-import\.sh/);
     assert.ok(r.stdout.includes('https://console.devpanel.com/cli-logs/20261201-172919.log'), 'plain log_detail shown too');
+    assert.strictEqual(calls('curl').filter(isWebhook).length, 1, 'a second call would find the job and run the import');
   });
-  it('a refused webhook call stops before any polling', () => {
+  it('a refused webhook call (HTTP 4xx) stops before any polling: nothing was imported', () => {
     prepare();
     fs.writeFileSync(path.join(sb.root, 'webhook-fails'), '');
     const r = data();
     assert.strictEqual(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /Command webhook/);
+    assert.match(r.stderr, /nothing was imported/);
     assert.ok(!calls('curl').some(isStatus));
     assert.deepStrictEqual(localDumps(), []);
+  });
+  it('a webhook call without an answer may still have started the import: it reads the status, never "nothing was imported"', () => {
+    prepare();
+    fs.writeFileSync(path.join(sb.root, 'webhook-no-answer'), '');
+    const r = data();
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Import OK: 2 tables, 1 files/);
+    assert.doesNotMatch(r.stdout + r.stderr, /nothing was imported/);
+    assert.match(r.stderr, /No answer from the console/);
+    assert.match(r.stdout, /deleted/, 'the cleanup call gets no answer either, but its effect is checked');
+    assert.deepStrictEqual(statusFiles(), []);
+  });
+  it('without an answer and without a status the result is unknown: no second call, and it says the import may still start', () => {
+    prepare();
+    scriptedCurl([{ code: 404 }]);
+    fs.writeFileSync(path.join(sb.root, 'webhook-no-answer'), '');
+    const r = data();
+    assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, /nothing was imported/);
+    assert.match(r.stderr, /may still start/);
+    assert.strictEqual(calls('curl').filter(isWebhook).length, 1);
+  });
+  it('an import still running when the webhook call times out: polling goes on and reports the real result, then cleans up', () => {
+    prepare();
+    scriptedCurl([{ code: 404 },
+      { code: 200, body: 'state=running\nstep=import-database\nimporter=1\nmode=load\nbeat=100\n' },
+      { code: 200, body: 'state=ok\nstep=done\nimporter=1\nmode=load\nbeat=101\ntables=2\nfiles=1\nbackup=none\nfiles_backup=none\n' },
+      { code: 404 }]);
+    fs.writeFileSync(path.join(sb.root, 'webhook-no-answer-once'), '');
+    const r = data();
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stderr, /No answer from the console/);
+    assert.match(r.stdout, /import-database[\s\S]*Import OK: 2 tables, 1 files/);
+    assert.strictEqual(calls('curl').filter(isWebhook).length, 2, 'state=ok is final: the cleanup call is sent');
+    assert.match(r.stdout, /deleted/);
+  });
+  it('the connection drops while polling, after the import finished: the result is unknown and no second call is sent', () => {
+    prepare();
+    scriptedCurl([{ code: 404 },
+      { code: 200, body: 'state=running\nstep=cache-rebuild\nimporter=1\nmode=load\nbeat=100\n' },
+      { code: '000' }]);
+    const r = sb.run(hostCmd(), ['--data'], { env: { DP_IMPORT_TIMEOUT: '3' } });
+    assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /Cannot read .*HTTP 000/);
+    assert.match(r.stderr, /no result after 3s \(last step: cache-rebuild\)/);
+    assert.match(r.stderr, /result is unknown/);
+    assert.strictEqual(calls('curl').filter(isWebhook).length, 1);
   });
   it('a failed upload stops before the webhook', () => {
     prepare();
@@ -301,6 +356,8 @@ describe('--replace', () => {
     assert.strictEqual(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /failed at step import-database/);
     assert.match(r.stderr, /Rollback: .*\.logs\/backup-before-replace-\d{8}-\d{6}\.sql\.gz.*\.logs\/files-before-replace-\d{8}-\d{6}\.tgz.*INSTALL\.md section 9/);
+    assert.strictEqual(calls('curl').filter(isWebhook).length, 2, 'state=error is final: the cleanup call is sent');
+    assert.deepStrictEqual(statusFiles(), []);
   });
   it('a refusal prints no Rollback line: nothing was changed', () => {
     prepare({ tables: ['node'] });
