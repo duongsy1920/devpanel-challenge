@@ -25,7 +25,8 @@ describe('plain push', () => {
     for (const f of KIT_FILES) assert.ok(files.includes(`.devpanel/${f}`), `.devpanel/${f} pushed`);
     assert.deepStrictEqual(files.filter((f) => f.startsWith('.devpanel/dumps')), []);
     const ignore = git(sb.site, 'show', 'origin/main:.gitignore').split('\n');
-    for (const line of ['/.devpanel/dumps/', '/dp-*-job.txt', '/dp-*-db.sql.gz', '/dp-*-files.tgz', '/web/dp-import-status/']) {
+    for (const line of ['/.devpanel/dumps/', '/dp-*-job.txt', '/dp-*-db.sql.gz', '/dp-*-files.tgz', '/web/dp-import-status/',
+      '/.devpanel/salt.txt', '/web/cli-logs/']) {
       assert.ok(ignore.includes(line), `.gitignore has ${line}`);
     }
     assert.match(git(sb.site, 'show', 'origin/main:web/sites/default/settings.php'), /settings\.devpanel\.php/);

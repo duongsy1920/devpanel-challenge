@@ -51,9 +51,11 @@ if [ -n "$(git ls-files -- .devpanel/dumps)" ]; then
   MIGRATED=1
 fi
 
-# Keep data out of git, here and in the app's own checkout (uploads and status files live there).
+# Keep data out of git, here and in the app's own checkout (uploads and status files live there). The
+# app also writes .devpanel/salt.txt (re-config.sh, a secret) and <docroot>/cli-logs/ (the Command webhook's
+# logs): ignored, so its checkout stays clean in Code Server and a salt can never be committed.
 for line in "/.devpanel/dumps/" "/dp-*-job.txt" "/dp-*-db.sql.gz" "/dp-*-files.tgz" \
-  "/${DDEV_DOCROOT:+$DDEV_DOCROOT/}dp-import-status/"; do
+  "/${DDEV_DOCROOT:+$DDEV_DOCROOT/}dp-import-status/" "/.devpanel/salt.txt" "/${DDEV_DOCROOT:+$DDEV_DOCROOT/}cli-logs/"; do
   if ! tr -d '\r' < .gitignore 2>/dev/null | grep -qxF -- "$line"; then
     if [ -s .gitignore ] && [ -n "$(tail -c1 .gitignore)" ]; then echo >> .gitignore; fi
     echo "$line" >> .gitignore
