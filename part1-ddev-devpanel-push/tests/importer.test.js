@@ -6,7 +6,10 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { sandbox, makeApp, makeUpload, runImporter, statusOf, posix } = require('./helpers.js');
+const { spawn } = require('child_process');
+const { sandbox, makeApp, makeUpload, runImporter, statusOf, posix, shell, DB_ENV } = require('./helpers.js');
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let sb;
 beforeEach(() => { sb = sandbox(); makeApp(sb); });
@@ -324,6 +327,85 @@ describe('robustness', () => {
       const id = makeUpload(sb, { mode: 'replace' });
       run({ DP_IMPORT_BEAT: '0.05' });
       assert.strictEqual(statusOf(sb, id).state, 'ok', `round ${i}: ${JSON.stringify(statusOf(sb, id))}`);
+    }
+  });
+
+  // A long import: the database step waits for a release flag, so the run holds the lock as long as a test needs.
+  const lockPath = () => path.join(sb.app, '.logs', 'dp-import.lock');
+  const hoursAgo = (file, h) => { const t = new Date(Date.now() - h * 3600 * 1000); fs.utimesSync(file, t, t); };
+  function startSlowImport() {
+    sb.handler('mysql', `
+case " $* " in *"SHOW TABLES"*) cat "$FAKE_DB/tables" 2>/dev/null; exit 0 ;; esac
+cat > /dev/null
+for i in $(seq 300); do [ -f "$FAKE_DB/release" ] && break; sleep 0.1; done
+printf 'node\\nusers\\n' > "$FAKE_DB/tables"`);
+    const id = makeUpload(sb);
+    const child = spawn(shell().sh, [posix(path.join(sb.app, '.devpanel', 'dp-import.sh'))],
+      { cwd: sb.app, env: { ...sb.env, ...DB_ENV, DP_IMPORT_BEAT: '0.2' } });
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    const release = () => { fs.writeFileSync(path.join(sb.db, 'release'), ''); return Promise.race([exited, sleep(15000)]); };
+    return { id, exited, release };
+  }
+  async function untilStep(id, step) {
+    for (let i = 0; i < 200 && statusOf(sb, id)?.step !== step; i++) await sleep(100);
+    assert.strictEqual(statusOf(sb, id)?.step, step);
+  }
+
+  it('the heartbeat keeps the lock fresh: a run that starts hours into a long import still finds it', async () => {
+    const first = startSlowImport();
+    try {
+      await untilStep(first.id, 'import-database');
+      // As if this import had started three hours ago: older than the two hours after which a lock counts as left behind.
+      hoursAgo(lockPath(), 3);
+      await sleep(1500);
+      assert.ok(Date.now() - fs.statSync(lockPath()).mtimeMs < 60000, 'the heartbeat touched the lock');
+      const second = makeUpload(sb);
+      run();
+      assert.strictEqual(statusOf(sb, second), null, 'the second run found a live lock and changed nothing');
+    } finally {
+      assert.strictEqual(await first.release(), 0);
+    }
+    assert.strictEqual(statusOf(sb, first.id).state, 'ok');
+  });
+
+  it('a heartbeat whose importer was killed (kill -9, OOM) stops: it never keeps the lock or the status alive', async () => {
+    const first = startSlowImport();
+    try {
+      await untilStep(first.id, 'import-database');
+      const log = logs('dp-import-').map((f) => /^dp-import-\d{8}-\d{6}-(\d+)\.log$/.exec(f)).find(Boolean);
+      assert.ok(log, 'the importer log names its pid');
+      const k = sb.bash(`kill -9 ${log[1]}`);   // the importer only: its heartbeat subshell is left behind
+      assert.strictEqual(k.status, 0, k.stderr);
+      await sleep(800);                         // a few beats: an orphaned heartbeat would have written by now
+      hoursAgo(lockPath(), 3);
+      const status = path.join(sb.app, 'web', 'dp-import-status', `${first.id}.txt`);
+      const before = fs.readFileSync(status, 'utf8');
+      await sleep(1500);
+      assert.ok(Date.now() - fs.statSync(lockPath()).mtimeMs > 3600 * 1000, 'the lock went stale: the next run can take it');
+      assert.strictEqual(fs.readFileSync(status, 'utf8'), before, 'the beat went stale: the add-on reports a stall');
+    } finally {
+      await first.release();
+      await sleep(1000);   // the killed run's database pipeline sees the release and ends before the sandbox goes
+    }
+  });
+
+  it('ok, refused and error are final: nothing writes the status again after the importer exits (heartbeat every 50 ms)', async () => {
+    const cases = [
+      { state: 'ok', setup: () => {} },
+      { state: 'refused', setup: () => tables(['node']) },
+      { state: 'error', setup: () => fs.writeFileSync(path.join(sb.db, 'import-fails'), '') },
+    ];
+    for (const c of cases) {
+      fs.rmSync(path.join(sb.db, 'tables'), { force: true });
+      fs.rmSync(path.join(sb.db, 'import-fails'), { force: true });
+      c.setup();
+      const id = makeUpload(sb);
+      run({ DP_IMPORT_BEAT: '0.05' });
+      const f = path.join(sb.app, 'web', 'dp-import-status', `${id}.txt`);
+      const before = fs.readFileSync(f, 'utf8');
+      await sleep(500);
+      assert.strictEqual(statusOf(sb, id).state, c.state);
+      assert.strictEqual(fs.readFileSync(f, 'utf8'), before, `${c.state}: the status changed after the importer exited`);
     }
   });
 

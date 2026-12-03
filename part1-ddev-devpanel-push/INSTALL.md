@@ -161,6 +161,9 @@ prints how to remove them (`git filter-repo`, then a force push), which you deci
 | `no Command Access Token in ...` | Create it under Account > Command Access Token and save it in `~/.devpanel/cmd-token.txt` |
 | `the database is not empty` | The app already has data: use `--replace`, which backs it up first |
 | `the import did not start within 300s` | Open the printed webhook log URL; check that the app has `.devpanel/dp-import.sh` (pushed and deployed) |
+| `the console refused the Command webhook call` | Nothing was imported. A 401 means the token in `~/.devpanel/cmd-token.txt` is wrong or missing |
+| `No answer from the console` | The import may have started anyway; the command reads its status file and reports the result |
+| `The result is unknown` | Read `.logs/dp-import-*.log` on the app (Code Server) before running the command again: the import may still be running |
 | `Cannot read https://... (HTTP 000)` | This machine cannot resolve the app host: set `DP_RESOLVE_IP` |
 | `the importer stopped responding at step ...` | Read `.logs/dp-import-*.log` on the app |
 | Webhook fails at once; the Webhook CD log shows `URL rejected: Port number was not a decimal number` | `DP_USERNAME` contains an email: set it to the git host username |
