@@ -1,10 +1,9 @@
 # Working with AI on this repo
 
-Tool: Claude Code, an agent in the terminal. The AI writes the code; I give it the problem and the
-verified facts, correct its plan, read every diff and run the real tests. When it gets something
-wrong, I fix the harness so the mistake cannot come back, not only the code.
+The AI writes the code. I give it verified facts and limits, check its work, and when it is wrong
+I change the harness so it cannot be wrong the same way again.
 
-## 1. The loop
+## How I work with it
 
 ```mermaid
 flowchart LR
@@ -16,7 +15,7 @@ flowchart LR
     direction TB
     b1["AI proposes a plan"] --> b2{"I review it"}
     b2 -->|"wrong: correct it"| b1
-    b2 -->|"approved"| b3["Test first: red<br/>then code: green"] --> b4["/verify"]
+    b2 -->|"approved"| b3["Test first: red<br/>then code: green"] --> b4["Run every test<br/>/verify"]
   end
   subgraph C["3. Proof: me"]
     direction TB
@@ -28,46 +27,57 @@ flowchart LR
   end
   A --> B --> C
   C -.->|"fails"| D
-  D -.->|"back to /verify"| B
+  D -.->|"back to the tests"| B
 ```
 
-Examples from Part 1:
-- The review said data never goes into git (row 19). I tested the CLI before prompting: `devpanel exec`
-  answered 404, `devpanel upload` worked. The plan was built on those facts (F1, F3).
-- My live run printed "no URL returned": the AI had guessed the webhook's answer (row 23). Now a test
-  replays the real answer and INVARIANTS F14 records it.
-- A deliberate refusal showed as a red Error in DevPanel (row 24). Now it exits 0 with state=refused,
-  and a test checks both exit codes.
+## When it is wrong
 
-## 2. The harness: what the AI works inside
+```mermaid
+flowchart LR
+  subgraph W["It was wrong"]
+    w1["Put the database in git<br/>caught at the 30 Nov review"]
+    w2["First plan ran the import<br/>with devpanel exec<br/>caught: I tested it, 404"]
+    w3["Guessed what the webhook returns<br/>caught in my live run"]
+  end
+  subgraph T["I taught it: a line in INVARIANTS.md"]
+    t1["Rule: data never goes<br/>into git"]
+    t2["Fact: devpanel exec<br/>does not exist yet"]
+    t3["Fact: the webhook returns<br/>only a link to a log"]
+  end
+  subgraph N["Now it is stopped"]
+    n1["Blocked before it runs:<br/>git add of a dump<br/>also the git hook and a test"]
+    n2["Blocked before it runs:<br/>devpanel exec"]
+    n3["A test sends the real answer;<br/>a wrong guess fails it"]
+  end
+  w1 --> t1 --> n1
+  w2 --> t2 --> n2
+  w3 --> t3 --> n3
+```
+
+## What it works inside
 
 ```mermaid
 flowchart LR
   subgraph K["What the AI reads"]
     direction TB
-    k1["CLAUDE.md<br/>parts, environment, footguns"] -->|imports| k2["INVARIANTS.md<br/>rules: what enforces each<br/>facts: source + date"]
+    k1["CLAUDE.md<br/>the project, the environment,<br/>known traps"] -->|imports| k2["INVARIANTS.md<br/>the rules, and what enforces each;<br/>platform facts, with source and date"]
   end
   subgraph G["Every tool call"]
     direction TB
-    g1["guard.js, before<br/>blocks secrets, dumps,<br/>wrong namespace"] --> g2["settings.json<br/>deny and ask lists"] --> g3["post-edit.js, after<br/>bash -n, helm lint"]
+    g1["guard.js, before it runs<br/>blocks secrets, dumps,<br/>the wrong cluster namespace"] --> g2["settings.json<br/>what it may never run,<br/>what needs my OK"] --> g3["post-edit.js, after an edit<br/>checks the script or chart<br/>it just changed"]
   end
   subgraph V["Before saying done"]
     direction TB
-    v1["/verify<br/>tools/check.ps1"] --> v2["all tests<br/>+ repo checks"]
+    v1["/verify<br/>one command: tools/check.ps1"] --> v2["every test<br/>and every repo check"]
   end
   subgraph O["Outside the AI"]
     direction TB
-    o1["git pre-commit<br/>dumps, secrets"] ~~~ o2["Cluster RBAC<br/>2 contexts, 2 namespaces"]
+    o1["git pre-commit hook<br/>no dump, no secret<br/>gets committed"] ~~~ o2["Cluster permissions<br/>only our two namespaces"]
   end
   K --> G --> V --> O
 ```
 
-Cluster changes, force pushes, uploads and any edit to the harness itself stop and ask me, so the AI
-cannot loosen its own rules. The hooks read command text, so a variable or a generated script can slip past them. That is why the
-real boundaries sit outside the AI: the git pre-commit hook and the cluster's own permissions.
-Every check has a test that makes it fail first; `/verify` runs them all.
-
-## 3. Where the AI was wrong, and how it was caught
+## Every mistake so far
 
 <details>
 <summary>The full log (25 rows; other files refer to these row numbers)</summary>
