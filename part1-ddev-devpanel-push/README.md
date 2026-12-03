@@ -1,88 +1,105 @@
 # ddev-devpanel-push
 
-A [DDEV](https://ddev.com) add-on that packages a local Drupal site (database + public files) and
-pushes it to [DevPanel](https://www.devpanel.com), where the app restores itself on deploy.
+A [DDEV](https://ddev.com) add-on that ships a local Drupal site to [DevPanel](https://www.devpanel.com):
+**code through git, data through the DevPanel CLI**. The database and files never go into git.
 
 ```
-ddev devpanel-push                   # package, commit and push the site
-ddev devpanel-push --replace-remote  # also overwrite the data of the already-deployed DevPanel site
+ddev devpanel-push             # code: .devpanel/ scripts and settings, commit, git push
+ddev devpanel-push --setup     # once per branch: which DevPanel app this branch deploys to
+ddev devpanel-push --data      # load this site's database and files into the app's EMPTY database
+ddev devpanel-push --replace   # back up the app's database, then replace its database and files
 ```
 
-Published as [duongsy1920/ddev-devpanel-push](https://github.com/duongsy1920/ddev-devpanel-push)
-(tag `v0.1.0`, the version shown in the demo video). This folder is a copy of that repository;
-install it with `ddev add-on get duongsy1920/ddev-devpanel-push`.
+Step-by-step guide: [INSTALL.md](INSTALL.md). The `v0.1.0` tag of
+[duongsy1920/ddev-devpanel-push](https://github.com/duongsy1920/ddev-devpanel-push) is the earlier
+version, which committed the data to git; this folder replaces it.
 
 ## How it works
 
-DevPanel deploys an app by cloning its git repository and running the repository's own
-`.devpanel/init.sh`. It does not run Composer or import data by itself. This add-on provides both
-halves:
-
 | Where | What |
 |---|---|
-| Your machine (`ddev devpanel-push`) | Exports the database to `.devpanel/dumps/db.sql.tgz` (a tar archive holding `db.sql`, the format DevPanel's "Import from Repository" reads) and the public files to `.devpanel/dumps/files.tgz` (without regenerable `styles/ css/ js/ php/`). Adds the DevPanel scripts to `.devpanel/`, commits, pushes. |
-| DevPanel (`.devpanel/init.sh` → `re-config.sh`) | `composer install --no-dev`, then imports the dumps **only into an empty database** (or when `--replace-remote` asked for it, after backing up the current database), then `drush cache:rebuild`. |
-| Drupal on DevPanel (`.devpanel/settings.devpanel.php`) | Reads the database credentials and hostname from DevPanel's environment variables. Included from `settings.php` only when `DP_HOSTNAME` is set, so DDEV keeps using `settings.ddev.php`. No credentials are committed. |
+| Your machine, plain push | Adds or refreshes the DevPanel scripts in `.devpanel/`, includes `settings.devpanel.php` from `settings.php`, keeps data out of git (`.gitignore`), commits, pushes. An old repository that still tracks `.devpanel/dumps` stops tracking it. |
+| DevPanel, every deploy and push (`.devpanel/init.sh`, `re-config.sh`, Webhook CD) | `composer install --no-dev`, hash salt, files folder, `drush cache:rebuild`. **No data import.** |
+| Your machine, `--data` / `--replace` | Exports the database (`ddev export-db`) and the public files (without `styles/ css/ js/ php/`), sends them with `devpanel upload` together with a small job file (checksums, mode), then starts the importer through the console **Command webhook**. |
+| DevPanel, `.devpanel/dp-import.sh` | Started by the webhook as `sh /var/www/html/.devpanel/dp-import.sh`. Checks the checksums; `--data` refuses a database that is not empty; `--replace` first backs up the database to `.logs/backup-before-replace-<time>.sql.gz` (the 3 newest are kept) and only then drops the tables; imports, restores the files, `drush cache:rebuild`. |
+| Drupal on DevPanel (`.devpanel/settings.devpanel.php`) | Database credentials and host name from DevPanel's environment variables; loaded only when `DP_HOSTNAME` is set, so DDEV keeps `settings.ddev.php`. |
+
+### How the result comes back, and what is public
+
+- The Command webhook runs one simple command, asynchronously, and answers at once with only
+  `{"log_detail": "<URL ending in /cli-logs/<time>.log>"}`: a pointer, often empty or 404, never the result.
+  **That log is public**, so the importer prints nothing to it. It writes its details to
+  `.logs/dp-import-<time>.log` on the app (outside the web root, readable in Code Server).
+- A refusal on purpose (`--data` into a database that is not empty) is not a failure of the importer:
+  it writes `state=refused` and exits 0, so the app's Activities show no error. The command still
+  stops with the message and exit code 1.
+- Progress and result go to `https://<app>/dp-import-status/<job>.txt`. The job id is 128 random bits,
+  and the file holds only the state, step, counts and backup file name. The add-on polls it every 3 s,
+  prints the result, then calls the webhook again: a run without a job deletes the status files. The
+  add-on waits until the URL answers 404. If that never happens (machine off, Ctrl+C), every importer
+  run deletes status files and stray uploads older than one hour.
+- Uploads land in the app root, `/var/www/html`, outside the web root `/var/www/html/web`, under the same
+  random names. The importer moves them to a private folder at once and deletes them at the end.
+- The Command Access Token is read from `~/.devpanel/cmd-token.txt` and handed to curl as a config on
+  stdin. It is never a command-line argument, never in a file in the project, and never printed. It is
+  sent only to `console.devpanel.com`.
 
 ## Requirements
 
-- DDEV ≥ 1.24, a Drupal project (`ddev config --project-type=drupal11`, any docroot).
-- The project is a git repository with an `origin` on GitHub, GitLab or Bitbucket, and a clean
-  working tree (the command refuses to push uncommitted work).
-- For parity with DevPanel use Apache locally: `ddev config --webserver-type=apache-fpm`.
+- DDEV 1.24 or newer, a Drupal project (`ddev config --project-type=drupal11`, any docroot), Apache
+  locally for parity: `ddev config --webserver-type=apache-fpm`.
+- A git repository with an `origin` that DevPanel deploys from.
+- The DevPanel CLI ([`@devpanel/cli`](https://github.com/devpanel/devpanel-node-cli)) on PATH, logged in (`devpanel login`).
+- A Command Access Token (console: Account > Command Access Token; one per account) saved in
+  `~/.devpanel/cmd-token.txt`, on one line.
+- The app deployed **and running**: `devpanel upload` needs a running app.
 
-## Install
+## Configuration
 
-```bash
-ddev add-on get duongsy1920/ddev-devpanel-push
-git add .ddev && git commit -m "Add the devpanel-push add-on"
+`--setup` writes `.ddev/devpanel-push.conf` (commit it; IDs are not secrets):
+
+```
+workspace=<24 hex>
+project=<24 hex>
+app.<branch>=<24 hex>
+url.<branch>=https://<app host>
 ```
 
-## First deploy
+Environment variables override it: `DEVPANEL_WORKSPACE`, `DEVPANEL_PROJECT`, `DEVPANEL_APP`,
+`DP_APP_URL`. Others:
 
-```bash
-ddev devpanel-push
-```
-
-Then in the DevPanel console create a project from the repository and deploy its app with the
-values the command prints:
-
-| Setting | Value | Why |
+| Variable | Default | Use |
 |---|---|---|
-| Project type | **PHP App** (Apache) | Matches DDEV `apache-fpm` |
-| Source | **Import from Repository (Use files in .devpanel folder)** | For an app of another branch, "From scratch" also works: the scripts import into the empty database |
-| Image Version | **PHP = DDEV's version** (e.g. 8.4) | `composer.lock` is resolved for it; DevPanel defaults to 8.0 |
-| Web Root | **`/var/www/html/web`** (your docroot) | DevPanel defaults to `/var/www/html` |
+| `DP_CMD_TOKEN_FILE` | `~/.devpanel/cmd-token.txt` | Where the Command Access Token is (outside the repository) |
+| `DP_RESOLVE_IP` | (unset) | For machines that cannot resolve `*.devpanel.app`: curl reaches the app host at this address (`--resolve`), e.g. the ingress `51.81.200.179`. Used only for the app, never for the console. |
+| `DP_IMPORT_TIMEOUT` | 1800 | Seconds before giving up waiting for the result |
+| `DP_IMPORT_STALL` | 180 | Seconds without a heartbeat from the importer before reporting a stall |
+| `DP_START_TIMEOUT` | 300 | Seconds for the importer to start after the webhook call |
 
-## Updates
+## Rollback
 
-To let a push reach an already-deployed app, add the workflow from the app's **Webhook CD** tab to
-`.github/workflows/` and the `DP_USERNAME` / `DP_ACCESS_TOKEN` repository secrets. Each push then
-makes DevPanel pull the commit and run `.devpanel/re-config.sh` (hook in `.devpanel/config.yml`).
+- A `--replace`, or a failed one: the importer first writes `.logs/backup-before-replace-<T>.sql.gz` and,
+  when the files folder is not empty, `.logs/files-before-replace-<T>.tgz`. Each is written to `.part`,
+  checked, then renamed, and 3 of each are kept. The add-on prints their names, also on failure
+  (`Rollback:`). Restore both in the app's Code Server terminal: the database through a private MySQL
+  option file with `disable-ssl-verify-server-cert`, as the importer does (AI-NOTES #9); the files by
+  emptying the folder and extracting the archive. Exact commands in [INSTALL.md](INSTALL.md#9-roll-back).
+- Code: `git revert <commit> && git push` (Webhook CD redeploys).
+- Old repositories: the plain push stops tracking `.devpanel/dumps`, but the old dumps stay in history.
+  To remove them: `git filter-repo --path .devpanel/dumps --invert-paths`, force-push, everyone
+  re-clones. The add-on leaves that to you because it rewrites shared history.
 
-- `ddev devpanel-push` updates code and dependencies; **the site's data on DevPanel is kept**, so
-  content edited on the server is never overwritten by accident.
-- `ddev devpanel-push --replace-remote` commits a one-time `replace-token`. The DevPanel scripts back
-  up the current database to `.logs/backup-before-replace-*.sql.gz`, replace it with the dump and
-  restore the files, then remember the token so a re-run does not replace again.
+## Tests
 
-## Customising the DevPanel scripts
-
-Files in `.devpanel/` that still contain the `#ddev-generated` line belong to the add-on and are
-refreshed on every push when a newer add-on version ships. Remove that line from a file to make it
-yours; it is never touched again (the command prints "customised … keeping it").
-
-## Troubleshooting and rollback
-
-- Logs on DevPanel: open the app's Code Server, folder `.logs/`. `init.sh.log` is DevPanel's (stdout
-  only); `devpanel-push-*.log` is the full log of the scripts, including the failing command.
-- Roll back a `--replace-remote`: import the backup from `.logs/` on DevPanel
-  (`gunzip -c .logs/backup-before-replace-….sql.gz | drush sql:cli`), or push an older dump with
-  `--replace-remote`.
-- Sites over 100 MB per archive are refused: git hosts reject large files. Use DevPanel's
-  "Import from S3" for those.
+`node --test "tests/*.test.js"` (Node 18+; on Windows, Git for Windows). The tests run the command and
+the importer with stubs for `ddev`, `devpanel`, `curl`, `mysql`, `mysqldump`, `sudo`, `composer` and
+`drush`. They refuse to start if any of those would resolve to the real program, and they never reach
+DevPanel or the network.
 
 ## Limits
 
-Drupal only (other project types get no `.devpanel/` scripts). Pushing commits a full database dump
-to the repository: use a private repository and do not push databases holding real users' data.
+- Drupal only. The app's files folder ends up holding exactly the files sent (files that exist only on
+  the app are removed, after the files backup).
+- `devpanel upload` reads each file into memory before sending it.
+- The app's web root must be `/var/www/html/<docroot>`, as printed by the plain push: the status file
+  is served from there.

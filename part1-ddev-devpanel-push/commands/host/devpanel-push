@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 #ddev-generated
-## Description: Package this site and push it to DevPanel
-## Usage: devpanel-push [--replace-remote]
+## Description: Ship this site to DevPanel: code through git, data through the DevPanel CLI
+## Usage: devpanel-push [--setup | --data | --replace]
+## Example: "ddev devpanel-push" ships code: the .devpanel/ scripts and settings, then git push
+## Example: "ddev devpanel-push --setup" records which DevPanel app this branch deploys to (once)
+## Example: "ddev devpanel-push --data" loads this site's database and files into the app's empty database
+## Example: "ddev devpanel-push --replace" backs up the app's database, then replaces its database and files
 
 # Stop at the first error, on unset variables, and on a failure inside a pipe.
 set -euo pipefail
 
-REPLACE_REMOTE=0
+MODE=push
 for arg in "$@"; do
   case "$arg" in
-    --replace-remote) REPLACE_REMOTE=1 ;;
+    --setup|--data|--replace)
+      [ "$MODE" = push ] || { echo "Error: use only one of --setup, --data, --replace." >&2; exit 1; }
+      MODE="${arg#--}" ;;
+    --replace-remote)
+      echo "Error: --replace-remote is now --replace: data no longer travels in git, it goes with the DevPanel CLI." >&2
+      exit 1 ;;
     -h|--help) sed -n 's/^## //p' "$0"; exit 0 ;;
     *) echo "Error: unknown option: $arg" >&2; exit 1 ;;
   esac
@@ -17,22 +26,44 @@ done
 
 # Work from the project root, wherever the command is called from.
 cd "$DDEV_APPROOT"
+die() { echo "Error: $*" >&2; exit 1; }
+KIT_SRC="$DDEV_APPROOT/.ddev/devpanel-push/drupal"
+KIT_FILES="init.sh re-config.sh settings.devpanel.php config.yml dp-import.sh dp-import.bash"
+SETTINGS_PHP="${DDEV_DOCROOT:+$DDEV_DOCROOT/}sites/default/settings.php"
 
-# --- Pre-flight: stop early instead of pushing something wrong ---
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "Error: not a git repository; DevPanel deploys from git." >&2; exit 1; }
-git remote get-url origin >/dev/null 2>&1 || { echo "Error: no 'origin' remote; add the repo DevPanel deploys from." >&2; exit 1; }
-if [ -n "$(git status --porcelain -- . ':(exclude).devpanel/dumps')" ]; then
-  echo "Error: uncommitted changes; commit them first so only the dump goes into this commit." >&2
-  exit 1
+if [ "$MODE" != push ]; then
+  # shellcheck source=../../devpanel-push/lib/remote.sh
+  . "$DDEV_APPROOT/.ddev/devpanel-push/lib/remote.sh"
+  if [ "$MODE" = setup ]; then setup_target; else ship_data "$MODE"; fi
+  exit $?
 fi
 
-DUMP_DIR=".devpanel/dumps"
-mkdir -p "$DUMP_DIR"
+# --- Plain push: code only -------------------------------------------------------------------------
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git repository; DevPanel deploys from git."
+git remote get-url origin >/dev/null 2>&1 || die "no 'origin' remote; add the repo DevPanel deploys from."
+[ -z "$(git status --porcelain -- . ':(exclude).devpanel/dumps')" ] || die "uncommitted changes; commit them first."
+
+# Old versions committed the data under .devpanel/dumps. Stop tracking it; the files stay on this machine.
+MIGRATED=0
+if [ -n "$(git ls-files -- .devpanel/dumps)" ]; then
+  echo "==> Stopping tracking of .devpanel/dumps: data now goes with the DevPanel CLI (ddev devpanel-push --data)"
+  git rm -r -q --cached -- .devpanel/dumps
+  MIGRATED=1
+fi
+
+# Keep data out of git, here and in the app's own checkout (uploads and status files live there).
+for line in "/.devpanel/dumps/" "/dp-*-job.txt" "/dp-*-db.sql.gz" "/dp-*-files.tgz" \
+  "/${DDEV_DOCROOT:+$DDEV_DOCROOT/}dp-import-status/"; do
+  if ! tr -d '\r' < .gitignore 2>/dev/null | grep -qxF -- "$line"; then
+    if [ -s .gitignore ] && [ -n "$(tail -c1 .gitignore)" ]; then echo >> .gitignore; fi
+    echo "$line" >> .gitignore
+  fi
+done
 
 # --- DevPanel kit: files still marked #ddev-generated belong to the add-on and are refreshed
 # on every push; remove that line from a file to customise it, and it is never touched again.
-KIT_SRC="$DDEV_APPROOT/.ddev/devpanel-push/drupal"
-for f in init.sh re-config.sh settings.devpanel.php config.yml; do
+mkdir -p .devpanel
+for f in $KIT_FILES; do
   if [ -e ".devpanel/$f" ] && ! grep -q '#ddev-generated' ".devpanel/$f"; then
     echo "    .devpanel/$f was customised (no #ddev-generated line): keeping it"
     continue
@@ -44,7 +75,6 @@ for f in init.sh re-config.sh settings.devpanel.php config.yml; do
 done
 
 # Drupal must load the DevPanel settings, but only on DevPanel (DP_HOSTNAME is set there, not in DDEV).
-SETTINGS_PHP="$DDEV_DOCROOT/sites/default/settings.php"
 if ! grep -q 'settings.devpanel.php' "$SETTINGS_PHP"; then
   echo "==> Including .devpanel/settings.devpanel.php from $SETTINGS_PHP"
   cat >> "$SETTINGS_PHP" <<'PHP'
@@ -56,43 +86,16 @@ if (getenv('DP_HOSTNAME') && file_exists(getenv('APP_ROOT') . '/.devpanel/settin
 PHP
 fi
 
-echo "==> Exporting the database to $DUMP_DIR/db.sql.tgz"
-ddev export-db --gzip=false --file="$DUMP_DIR/db.sql"
-ddev mutagen sync >/dev/null 2>&1 || true
-ddev exec tar -czf "$DUMP_DIR/db.sql.tgz" -C "$DUMP_DIR" db.sql
-ddev exec rm -f "$DUMP_DIR/db.sql"
-ddev mutagen sync >/dev/null 2>&1 || true
-
-FILES_DIR="$DDEV_DOCROOT/sites/default/files"
-echo "==> Archiving $FILES_DIR to $DUMP_DIR/files.tgz"
-# Drupal rebuilds image styles, aggregated CSS/JS and its PHP cache by itself: leave them out.
-ddev exec tar -czf "$DUMP_DIR/files.tgz" -C "$FILES_DIR" \
-  --exclude=./styles --exclude=./css --exclude=./js --exclude=./php .
-ddev mutagen sync >/dev/null 2>&1 || true
-
-# --- Size check: big dumps do not belong in git ---
-for f in "$DUMP_DIR"/db.sql.tgz "$DUMP_DIR"/files.tgz; do
-  mb=$(( ($(wc -c < "$f") + 1048575) / 1048576 ))
-  echo "    $(basename "$f"): ${mb} MB"
-  [ "$mb" -le 100 ] || { echo "Error: $(basename "$f") is ${mb} MB; use DevPanel's S3 import for large sites." >&2; exit 1; }
-done
-
-
-# --- Replace request: an explicit, one-time order to overwrite the DevPanel site's data ---
-if [ "$REPLACE_REMOTE" = 1 ]; then
-  TOKEN="$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
-  echo "==> Requesting a replace of the DevPanel site's data ($TOKEN)"
-  echo "$TOKEN" > "$DUMP_DIR/replace-token"
-fi
-# --- Commit and push ---
-echo "==> Committing and pushing the dump"
-git add .devpanel "$SETTINGS_PHP"
+echo "==> Committing and pushing the code"
+git add -- .gitignore .devpanel "$SETTINGS_PHP"
 # Windows git does not record the executable bit; DevPanel must be able to run the scripts.
-git update-index --chmod=+x .devpanel/init.sh .devpanel/re-config.sh
-if git diff --cached --quiet -- .devpanel "$SETTINGS_PHP"; then
-  echo "    Dump unchanged; nothing to commit."
+git update-index --chmod=+x -- .devpanel/init.sh .devpanel/re-config.sh .devpanel/dp-import.sh .devpanel/dp-import.bash
+if git diff --cached --quiet; then
+  echo "    DevPanel scripts unchanged; nothing to commit."
+elif [ "$MIGRATED" = 1 ]; then
+  git commit -q -m "Stop tracking DevPanel dumps; update DevPanel scripts from $DDEV_PROJECT"
 else
-  git commit -q -m "Update DevPanel dump from $DDEV_PROJECT"
+  git commit -q -m "Update DevPanel scripts from $DDEV_PROJECT"
 fi
 git push origin HEAD
 
@@ -100,10 +103,20 @@ git push origin HEAD
 # DevPanel's PHP App defaults to PHP 8.0 and web root /var/www/html.
 cat <<HINT
 
-Done. For a first deploy, create the DevPanel app for this branch with:
+Done: code pushed. With Webhook CD, DevPanel pulls this commit and runs .devpanel/re-config.sh
+(composer install, cache rebuild). Data is never in git.
+New app for this branch: create it in the console "From scratch" with
   Project type:  PHP App (Apache)
-  Source:        Import from Repository (Use files in .devpanel folder)
   Image Version: PHP ${DDEV_PHP_VERSION}   (same as DDEV; composer.lock was resolved for it)
   Web Root:      /var/www/html/${DDEV_DOCROOT}
-Already deployed with Webhook CD: DevPanel pulls this commit and runs .devpanel/re-config.sh now.
+then, once deployed:  ddev devpanel-push --setup   (records the app; commit .ddev/devpanel-push.conf)
+                      ddev devpanel-push --data    (loads this site's database and files)
 HINT
+if [ "$MIGRATED" = 1 ]; then
+  cat <<NOTE
+
+Note: the old dumps are still in this repository's history. To remove them from it:
+  git filter-repo --path .devpanel/dumps --invert-paths
+then force-push and have everyone re-clone. That rewrites shared history, so this command leaves it to you.
+NOTE
+fi

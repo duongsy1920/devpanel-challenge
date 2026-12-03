@@ -5,7 +5,10 @@ ddev_version_constraint: '>= v1.24.0'
 # Files copied into the site's .ddev/ folder by `ddev add-on get`
 project_files:
   - commands/host/devpanel-push
+  - devpanel-push/lib/remote.sh
   - devpanel-push/drupal/re-config.sh
   - devpanel-push/drupal/init.sh
   - devpanel-push/drupal/settings.devpanel.php
   - devpanel-push/drupal/config.yml
+  - devpanel-push/drupal/dp-import.sh
+  - devpanel-push/drupal/dp-import.bash
