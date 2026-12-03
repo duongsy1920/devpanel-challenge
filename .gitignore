@@ -6,4 +6,5 @@ config.yml
 *.tgz
 .ddev/.*
 node_modules/
+.cache/
 gateway-before.yaml

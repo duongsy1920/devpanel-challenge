@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fixture: extensionless script (like commands/host/devpanel-push) whose loop is never closed (P1, I9).
+for x in a b; do
+  echo "$x"

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Test stub, copied under the name of each external command (ddev, devpanel, curl, mysql, ...).
+# Records every call ($STUB_CALLS/NNNN-name.args, one argument per line, and .stdin), then runs the
+# test's handler for this command ($STUB_HANDLERS/name) with the same arguments and stdin, if one exists.
+name="${0##*/}"
+n=$(( $(cat "$STUB_CALLS/.n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$STUB_CALLS/.n"
+rec="$STUB_CALLS/$(printf '%04d' "$n")-$name"
+printf '%s\n' "$@" > "$rec.args"
+if [ -t 0 ]; then : > "$rec.stdin"; else cat > "$rec.stdin"; fi
+if [ -f "$STUB_HANDLERS/$name" ]; then
+  exec bash "$STUB_HANDLERS/$name" "$@" < "$rec.stdin"
+fi
+exit 0

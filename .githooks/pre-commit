@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blocks dumps, files over 2 MB and secrets (INVARIANTS I1, I2) for people and agents alike.
+# Logic: .githooks/pre-commit.js. Activate once per clone: git config core.hooksPath .githooks
+exec node "$(dirname "$0")/pre-commit.js"
