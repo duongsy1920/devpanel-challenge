@@ -4,7 +4,8 @@
 # DevPanel. Data goes with `devpanel upload` (INVARIANTS F3); the CLI's exec has no server side yet (F1);
 # the import is started through the console Command webhook, whose log is public (F5).
 
-DP_IMPORTER_VERSION=1
+# 2: the kit has .devpanel/dp-restore.sh, whose command a --replace prints; the app must have it.
+DP_IMPORTER_VERSION=2
 CONF="$DDEV_APPROOT/.ddev/devpanel-push.conf"
 
 # ------------------------------------------------------------------ target: .ddev/devpanel-push.conf
@@ -249,6 +250,15 @@ app_get() {
 }
 st() { sed -n "s/^$1=//p" "$STATUS_TMP" | tr -d '\r' | head -n 1; }
 
+# The one command that puts back the backups of this run: both carry the same time stamp.
+restore_command() {
+  local b
+  b="$(st backup)"
+  if [ -z "$b" ] || [ "$b" = none ]; then b="$(st files_backup)"; fi
+  [[ $b =~ -before-replace-([0-9]{8}-[0-9]{6})\. ]] || return 0
+  printf 'sh /var/www/html/.devpanel/dp-restore.sh %s' "${BASH_REMATCH[1]}"
+}
+
 # After a failure that came after a backup: where the way back is.
 rollback_hint() {
   local b f kept=""
@@ -257,7 +267,8 @@ rollback_hint() {
   if [ -n "$b" ] && [ "$b" != none ]; then kept="database $b"; fi
   if [ -n "$f" ] && [ "$f" != none ]; then kept="${kept:+$kept, }files $f"; fi
   [ -n "$kept" ] || return 0
-  echo "Rollback: the app kept its state from before this run ($kept); restore it with INSTALL.md section 9 (Roll back)." >&2
+  echo "Rollback: the app kept its state from before this run ($kept)." >&2
+  echo "    To restore it, in the app's Code Server terminal: $(restore_command)" >&2
 }
 
 wait_for_result() {
@@ -285,6 +296,7 @@ wait_for_result() {
           if [ -n "$backup" ] && [ "$backup" != none ]; then echo "    Backup of the previous database on the app: $backup"; fi
           backup="$(st files_backup)"
           if [ -n "$backup" ] && [ "$backup" != none ]; then echo "    Backup of the previous files on the app: $backup"; fi
+          if [ -n "$(restore_command)" ]; then echo "    To undo it, in the app's Code Server terminal: $(restore_command)"; fi
           if [ -n "$(st warning)" ]; then echo "    Warning: $(st warning)"; fi
           return 0 ;;
         error|refused)   # refused: the importer said no on purpose and exited 0; for this command it is still a stop

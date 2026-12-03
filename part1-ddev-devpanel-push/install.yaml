@@ -12,3 +12,4 @@ project_files:
   - devpanel-push/drupal/config.yml
   - devpanel-push/drupal/dp-import.sh
   - devpanel-push/drupal/dp-import.bash
+  - devpanel-push/drupal/dp-restore.sh

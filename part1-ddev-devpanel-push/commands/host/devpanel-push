@@ -28,7 +28,7 @@ done
 cd "$DDEV_APPROOT"
 die() { echo "Error: $*" >&2; exit 1; }
 KIT_SRC="$DDEV_APPROOT/.ddev/devpanel-push/drupal"
-KIT_FILES="init.sh re-config.sh settings.devpanel.php config.yml dp-import.sh dp-import.bash"
+KIT_FILES="init.sh re-config.sh settings.devpanel.php config.yml dp-import.sh dp-import.bash dp-restore.sh"
 SETTINGS_PHP="${DDEV_DOCROOT:+$DDEV_DOCROOT/}sites/default/settings.php"
 
 if [ "$MODE" != push ]; then
@@ -89,7 +89,8 @@ fi
 echo "==> Committing and pushing the code"
 git add -- .gitignore .devpanel "$SETTINGS_PHP"
 # Windows git does not record the executable bit; DevPanel must be able to run the scripts.
-git update-index --chmod=+x -- .devpanel/init.sh .devpanel/re-config.sh .devpanel/dp-import.sh .devpanel/dp-import.bash
+git update-index --chmod=+x -- .devpanel/init.sh .devpanel/re-config.sh .devpanel/dp-import.sh .devpanel/dp-import.bash \
+  .devpanel/dp-restore.sh
 if git diff --cached --quiet; then
   echo "    DevPanel scripts unchanged; nothing to commit."
 elif [ "$MIGRATED" = 1 ]; then

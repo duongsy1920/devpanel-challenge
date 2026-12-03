@@ -105,10 +105,16 @@ Environment variables override it: `DEVPANEL_WORKSPACE`, `DEVPANEL_PROJECT`, `DE
 
 - A `--replace`, or a failed one: the importer first writes `.logs/backup-before-replace-<T>.sql.gz` and,
   when the files folder is not empty, `.logs/files-before-replace-<T>.tgz`. Each is written to `.part`,
-  checked, then renamed, and 3 of each are kept. The add-on prints their names, also on failure
-  (`Rollback:`). Restore both in the app's Code Server terminal: the database through a private MySQL
-  option file with `disable-ssl-verify-server-cert`, as the importer does (AI-NOTES #9); the files by
-  emptying the folder and extracting the archive. Exact commands in [INSTALL.md](INSTALL.md#9-roll-back).
+  checked, then renamed, and 3 of each are kept. The add-on prints their names and the command that puts
+  them back, also on failure (`Rollback:`). In the app's Code Server terminal:
+
+  ```
+  sh /var/www/html/.devpanel/dp-restore.sh 20261203-084538
+  ```
+
+  It checks both backups before changing anything, takes the importer's lock (never beside an import),
+  drops every table, loads the database backup, swaps the files folder's contents, and rebuilds the cache.
+  Without a time stamp it lists the restore points and changes nothing.
 - Code: `git revert <commit> && git push` (Webhook CD redeploys).
 - Old repositories: the plain push stops tracking `.devpanel/dumps`, but the old dumps stay in history.
   To remove them: `git filter-repo --path .devpanel/dumps --invert-paths`, force-push, everyone
