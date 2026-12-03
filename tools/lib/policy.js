@@ -87,7 +87,8 @@ function isGuardrailPath(p, cwd) {
 // script that calls kubectl or helm.
 const CLUSTER_SCRIPTS = Object.freeze({
   'part2-kong-error-page/test-error-page.ps1': 'scales the test site to 0 replicas and back (kubectl scale)',
-  'part3-hindsight-ovh/create-secrets.ps1': 'creates or updates the hindsight-secrets Secret (kubectl apply)',
+  'part3-hindsight-ovh/create-secrets.ps1': 'creates or updates the Secret of a release, hindsight-secrets by default (kubectl apply)',
+  'part3-hindsight-ovh/restore-backup.ps1': 'stops the api of a release, replaces its database from a backup dump and starts it again (K scale, K apply)',
   'part3-hindsight-ovh/test-hindsight.ps1': 'deletes the PostgreSQL pod and runs a probe pod (K delete, K run)',
 });
 const READONLY_SCRIPTS = Object.freeze({});
@@ -105,12 +106,19 @@ function clusterScriptFor(token) {
   return null;
 }
 
-// I10: Part 3 ships values for the upstream chart (part3-hindsight-ovh/README.md:7); F8: no values schema.
+// I10: the first Part 3 delivery, release "hindsight", is values-ovh.yaml on the upstream chart; F8: no values schema.
 const HINDSIGHT_CHART = Object.freeze({
   ref: 'oci://ghcr.io/vectorize-io/charts/hindsight',
   version: '1.3.0',
   release: 'hindsight',
-  valuesRe: /(^|\/)part3-hindsight-ovh\/[^/]+\.ya?ml$/i,
+  valuesRe: /(^|\/)part3-hindsight-ovh\/values-ovh\.ya?ml$/i,
+});
+// I10 (P3): Part 3's own chart, release "hindsight2". Checked with each ci/*-values.yaml and with these
+// install values kept outside the chart; every render must pass R1-R7 (I14, I16, I19, I21).
+const OWN_CHART = Object.freeze({
+  dir: 'part3-hindsight-ovh/chart/hindsight',
+  release: 'hindsight2',
+  values: Object.freeze(['part3-hindsight-ovh/values-hindsight2.yaml']),
 });
 const CACHE_DIR = path.join(PROJECT_DIR, '.cache', 'charts');
 
@@ -118,5 +126,5 @@ module.exports = {
   PROJECT_DIR, TARGETS, KUBECTL_MUTATING, KUBECTL_ROLLOUT_MUTATING, KUBECTL_LOCAL, HELM_MUTATING, HELM_LOCAL,
   SIZE_LIMIT_BYTES, isDumpOrCredentialPath, SECRET_PATTERNS, findSecret, SECRET_NAME_RE, isCredentialFile,
   normPath, isGuardrailPath, CLUSTER_SCRIPTS, READONLY_SCRIPTS, unclassifiedScripts, mutatingWordIn,
-  clusterScriptFor, HINDSIGHT_CHART, CACHE_DIR,
+  clusterScriptFor, HINDSIGHT_CHART, OWN_CHART, CACHE_DIR,
 };

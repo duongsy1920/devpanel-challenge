@@ -1,0 +1,31 @@
+{{- if and .Values.postgresql.enabled .Values.postgresql.networkPolicy.enabled -}}
+# Only this release's api pods may connect to its PostgreSQL. The control plane, the helm test
+# pods, other releases (the live "hindsight" one included) and every other pod are refused.
+# Selectors use instance + component, never app.kubernetes.io/name=hindsight-pg (I18).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "hindsight.postgresql.fullname" . }}
+  labels:
+    {{- include "hindsight.componentLabels" (dict "root" . "component" "postgresql") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "postgresql") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+        {{- if .Values.postgresql.backup.enabled }}
+        # The backup CronJob's pods (pg_dump).
+        - podSelector:
+            matchLabels:
+              {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "backup") | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+{{- end }}

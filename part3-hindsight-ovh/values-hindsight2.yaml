@@ -1,0 +1,23 @@
+# Values for the test release hindsight2 on DevPanel's OVH cluster, next to the live release
+# "hindsight" (which stays on the official chart).
+#   helm install hindsight2 ./chart/hindsight -f values-hindsight2.yaml --kube-context prod@ovh-mks -n <namespace>
+#
+# Secret "hindsight2-secrets" (create-secrets.ps1 -Name hindsight2-secrets, never in git) holds:
+#   postgres-password          database password (URL-safe), read by PostgreSQL and the api
+#   HINDSIGHT_API_LLM_API_KEY  the LLM provider key
+secrets:
+  existingSecret: hindsight2-secrets
+
+# In-cluster PostgreSQL with pgvector on csi-cinder-high-speed (chart default storage class).
+postgresql:
+  enabled: true
+  # Nightly pg_dump to its own 2Gi volume (restore steps: chart README).
+  backup:
+    enabled: true
+    persistence:
+      size: 2Gi
+
+# hindsight02.devpanel.app points at Kong (51.81.200.179).
+ingress:
+  host: hindsight02.devpanel.app
+  tlsSecretName: hindsight02-tls

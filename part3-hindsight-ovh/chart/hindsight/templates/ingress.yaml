@@ -1,0 +1,41 @@
+{{- if .Values.ingress.enabled -}}
+# Kong Ingress with a cert-manager certificate. HTTPS only: plain HTTP gets a 301 to HTTPS from
+# the konghq.com annotations in values (I15). Paths are fixed by Hindsight: / to the control
+# plane (including its own /api/* handlers), /v1 to the api.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "hindsight.fullname" . }}
+  labels:
+    {{- include "hindsight.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      secretName: {{ include "hindsight.tlsSecretName" . }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "hindsight.controlPlane.fullname" . }}
+                port:
+                  name: http
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "hindsight.api.fullname" . }}
+                port:
+                  name: http
+{{- end }}

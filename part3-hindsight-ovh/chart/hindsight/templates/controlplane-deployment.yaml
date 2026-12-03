@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hindsight.controlPlane.fullname" . }}
+  labels:
+    {{- include "hindsight.componentLabels" (dict "root" . "component" "control-plane") | nindent 4 }}
+spec:
+  replicas: {{ .Values.controlPlane.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "control-plane") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hindsight.podLabels" (dict "root" . "component" "control-plane") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "hindsight.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: control-plane
+          image: {{ .Values.controlPlane.image.image | quote }}
+          imagePullPolicy: {{ .Values.controlPlane.image.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.controlPlane.port }}
+              protocol: TCP
+          # Never the LLM key or the database password here: the UI only talks to the api over the
+          # cluster network. With auth on it gets the two keys it needs, each by secretKeyRef (I16).
+          env:
+            - name: HINDSIGHT_CP_DATAPLANE_API_URL
+              value: {{ printf "http://%s:%d" (include "hindsight.api.fullname" .) (.Values.api.port | int) | quote }}
+            {{- if .Values.auth.enabled }}
+            # The key the UI sends to the api, and the key a person types on the login page.
+            - name: HINDSIGHT_CP_DATAPLANE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hindsight.secretName" . }}
+                  key: {{ .Values.auth.apiKeyKey }}
+            - name: HINDSIGHT_CP_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hindsight.secretName" . }}
+                  key: {{ .Values.auth.uiAccessKeyKey }}
+            {{- end }}
+            - name: HINDSIGHT_CP_HOSTNAME
+              value: "0.0.0.0"
+            - name: HINDSIGHT_CP_PORT
+              value: {{ .Values.controlPlane.port | quote }}
+            {{- range $name, $value := .Values.controlPlane.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- with .Values.controlPlane.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.controlPlane.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.controlPlane.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

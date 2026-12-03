@@ -1,0 +1,128 @@
+{{- include "hindsight.validate" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hindsight.api.fullname" . }}
+  labels:
+    {{- include "hindsight.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "hindsight.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hindsight.podLabels" (dict "root" . "component" "api") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "hindsight.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      # Service links would inject HINDSIGHT_API_* variables from any Service named hindsight-api
+      # in the namespace (the live "hindsight" release has one); Hindsight reads HINDSIGHT_API_*
+      # as its configuration.
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
+      {{- if .Values.api.waitForDatabase.enabled }}
+      initContainers:
+        # Waits until the database accepts connections, so the api does not start, fail and
+        # restart while PostgreSQL comes up. Uses pg_isready from the postgresql image; -U is
+        # given so libpq does not look up the (nonexistent) local user for uid 1000.
+        - name: wait-for-database
+          image: {{ .Values.postgresql.image.image | quote }}
+          imagePullPolicy: {{ .Values.postgresql.image.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          command:
+            - sh
+            - -c
+            - until pg_isready -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -t 3; do echo "waiting for $DB_HOST:$DB_PORT"; sleep 2; done
+          env:
+            - name: DB_HOST
+              value: {{ include "hindsight.db.host" . | quote }}
+            - name: DB_PORT
+              value: {{ include "hindsight.db.port" . | quote }}
+            - name: DB_USER
+              value: {{ include "hindsight.db.user" . | quote }}
+            - name: DB_NAME
+              value: {{ include "hindsight.db.name" . | quote }}
+          resources:
+            {{- toYaml .Values.api.waitForDatabase.resources | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ .Values.api.image.image | quote }}
+          imagePullPolicy: {{ .Values.api.image.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+              protocol: TCP
+          env:
+            # Secrets: one secretKeyRef per key, never envFrom of the whole Secret (I16).
+            # POSTGRES_PASSWORD must come before HINDSIGHT_API_DATABASE_URL for $(VAR) expansion.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hindsight.db.secretName" . }}
+                  key: {{ include "hindsight.db.passwordKey" . }}
+            - name: HINDSIGHT_API_LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hindsight.secretName" . }}
+                  key: {{ .Values.secrets.llmApiKeyKey }}
+            {{- if .Values.auth.enabled }}
+            # Every /v1 and /mcp request must carry "Authorization: Bearer <key>"; /health stays open
+            # for the probes.
+            - name: HINDSIGHT_API_TENANT_EXTENSION
+              value: "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
+            - name: HINDSIGHT_API_TENANT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hindsight.secretName" . }}
+                  key: {{ .Values.auth.apiKeyKey }}
+            {{- end }}
+            - name: HINDSIGHT_API_DATABASE_URL
+              value: {{ include "hindsight.databaseUrl" . | quote }}
+            - name: HINDSIGHT_API_PORT
+              value: {{ .Values.api.port | quote }}
+            {{- range $name, $value := .Values.api.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- with .Values.api.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.api.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.api.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

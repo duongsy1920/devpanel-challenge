@@ -3,7 +3,7 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/check.ps1 [-Root <dir>] [-SkipSelfTests]
   1. tools present: node, helm, git (Git Bash is located in step 3)
   2. tests: node --test "tools/tests/*.test.js" "part*/tests/*.test.js"  (skipped with -SkipSelfTests)
-  3. project checks: node tools/lib/checks.js --root <Root>  (P1 bash scripts, P2 Part 3 values)
+  3. project checks: node tools/lib/checks.js --root <Root>  (P1 bash scripts, P2 Part 3 values, P3 own chart)
   4. git hooks active: core.hooksPath is .githooks           (only when Root is the repo)
   It never runs part*/test-*.ps1: those change the cluster and need the user's OK.
   Keep this file ASCII: Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI.

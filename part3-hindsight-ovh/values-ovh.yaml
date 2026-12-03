@@ -11,8 +11,9 @@ api:
   env:
     HINDSIGHT_API_LLM_PROVIDER: "anthropic"
     HINDSIGHT_API_LLM_MODEL: "claude-haiku-5-5"
-  # The api downloads its embedding and reranking models on the first start. Without a startup
-  # probe, the liveness probe can restart it before it is ready; this allows up to 10 minutes.
+  # The first start is slow (a node's first pull of the 1.9 GB image, the first migration; the
+  # models are inside the image). Without a startup probe, the liveness probe can restart it
+  # before it is ready; this allows up to 10 minutes.
   startupProbe:
     httpGet:
       path: /health/live

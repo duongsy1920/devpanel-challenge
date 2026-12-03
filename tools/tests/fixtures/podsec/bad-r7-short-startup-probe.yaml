@@ -1,0 +1,30 @@
+# Fixture for tools/tests/chart.test.js: must FAIL the pod security check with R7 only (I14):
+# the api's startup probe waits 10 x 3 = 30 s (failureThreshold left at its default).
+---
+# Source: fixture/templates/api-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture-api
+spec:
+  template:
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: ghcr.io/vectorize-io/hindsight-api:1.3.0
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10

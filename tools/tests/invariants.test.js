@@ -24,12 +24,19 @@ describe('INVARIANTS.md as it is', () => {
   it('writes every field as a bullet, so each rule and fact renders as a list in Markdown preview', () => {
     assert.deepStrictEqual(TEXT.split(/\r?\n/).filter((l) => LABELS.test(l)), []);
   });
-  it('holds rules I1-I14, with I13 [not yet enforced] and I14 proven by the Part 1 tests', () => {
+  it('holds rules I1-I26: I13-I24 for Part 3, I25 [not yet enforced], I26 proven by the Part 1 tests', () => {
     const { rules } = parseInvariants(TEXT);
-    assert.deepStrictEqual(rules.map((r) => r.id), Array.from({ length: 14 }, (_, i) => `I${i + 1}`));
-    assert.match(rules[12].fields['Enforced by'], /\[not yet enforced\]/);
-    assert.doesNotMatch(rules[13].fields['Enforced by'], /not yet enforced/);
-    assert.match(rules[13].fields['Proven by'], /part1-ddev-devpanel-push\/tests\/data\.test\.js/);
+    assert.deepStrictEqual(rules.map((r) => r.id), Array.from({ length: 26 }, (_, i) => `I${i + 1}`));
+    // Part 3 (Hindsight): every rule a machine checks is proven by the chart tests; the rest are the backlog.
+    for (const r of rules.slice(12, 24)) {
+      if (/\[not yet enforced\]/.test(r.fields['Enforced by'])) assert.match(r.fields['Proven by'], /nothing yet/, r.id);
+      else assert.match(r.fields['Proven by'], /chart\.test\.js/, r.id);
+    }
+    assert.deepStrictEqual(rules.slice(12, 24).filter((r) => /\[not yet enforced\]/.test(r.fields['Enforced by'])).map((r) => r.id),
+      ['I17', 'I18', 'I23', 'I24']);
+    assert.match(rules[24].fields['Enforced by'], /\[not yet enforced\]/);
+    assert.doesNotMatch(rules[25].fields['Enforced by'], /not yet enforced/);
+    assert.match(rules[25].fields['Proven by'], /part1-ddev-devpanel-push\/tests\/data\.test\.js/);
   });
   it('enforces the Part 1 platform facts F3, F4, F5 with the Part 1 tests, and records F10-F13', () => {
     const { facts } = parseInvariants(TEXT);

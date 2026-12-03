@@ -1,104 +1,185 @@
 ﻿# Part 3: Hindsight on DevPanel's OVH cluster
 
 [Hindsight](https://github.com/vectorize-io/hindsight) is an open-source long-term memory service
-for AI agents. This deploys it on DevPanel's OVH Kubernetes cluster as an internet-facing service:
-HTTPS through the cluster's Kong, data on OVH block storage (`csi-cinder-high-speed`).
+for AI agents. This part deploys it on DevPanel's OVH Kubernetes cluster as an internet-facing
+service with **our own Helm chart** (`chart/hindsight`): HTTPS through the cluster's Kong, data on
+OVH block storage (`csi-cinder-high-speed`), authentication on, every secret from an existing Secret.
 
-It uses the **official chart as it is** (`oci://ghcr.io/vectorize-io/charts/hindsight`, 1.3.0) and
-keeps everything OVH-specific in one values file, so upgrading Hindsight is a new chart version with
-the same values. Live at https://hindsight01.devpanel.app.
+Running as release `hindsight2` at https://hindsight02.devpanel.app. Step-by-step install:
+[INSTALL.md](INSTALL.md). Chart reference: [chart/hindsight/README.md](chart/hindsight/README.md).
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `values-ovh.yaml` | Values for the official chart: Ingress, PostgreSQL on Cinder, Secret, LLM, probes, resources, NetworkPolicy |
-| `create-secrets.ps1` | Creates the Secret `hindsight-secrets` (LLM key in a hidden prompt, random database password) |
-| `test-hindsight.ps1` | End-to-end test through the public URL (12 checks with `-Full`) |
+| `chart/hindsight/` | The chart: templates, `values.yaml`, `values.schema.json`, `helm test` pods, `ci/` value sets for lint |
+| `values-hindsight2.yaml` | The values of the running install: Secret name, in-cluster PostgreSQL, backup, host |
+| `create-secrets.ps1` | Creates the Secret (LLM key in a hidden prompt; random database password, API key and UI access key) |
+| `test-hindsight.ps1` | End-to-end test through the public URL (14 checks with `-Full`) |
+| `restore-backup.ps1` | Restores the database from a dump of the backup CronJob |
+| `values-ovh.yaml` | First delivery: values for the **official** chart. Still what the older release `hindsight` (`hindsight01.devpanel.app`) runs; superseded by the chart |
 
-## What the values file sets, and why
+## Why our own chart
 
-| Part | Setting | Why |
+The first delivery was a values file on the official chart (`oci://ghcr.io/vectorize-io/charts/hindsight`
+1.3.0). Writing the chart ourselves fixed what a values file could not:
+
+| Official chart 1.3.0 | This chart |
+|---|---|
+| Loads the whole Secret into the UI pod with `envFrom` (the UI gets the LLM key and the database password) | Each container gets only the keys it needs, one `secretKeyRef` each |
+| Bundled PostgreSQL writes its password in plain text into the StatefulSet and the database URL | Password only by `secretKeyRef`; the URL holds `$(POSTGRES_PASSWORD)` |
+| No authentication option in the values | `auth.enabled` (default on): API key on the API, login page on the UI |
+| PostgreSQL container starts as root | Runs as uid 999 from the start, no capabilities |
+| No NetworkPolicy | Database, API and UI each accept only the pods that need them |
+| No backup | Optional `pg_dump` CronJob to its own volume, with a tested restore script |
+
+It follows DevPanel's own `basic-hpa` chart, the chart every DevPanel app on this cluster runs, for helpers,
+labels and values layout. Values are validated by Helm's `values.schema.json`; `basic-hpa`'s `schema.json`,
+which drives the console's form, is not included, because this chart is installed with `helm`.
+
+## What it creates
+
+```mermaid
+flowchart LR
+  user["Browser or AI agent<br/>on the internet"]
+  subgraph ns["The app's namespace on DevPanel's cluster"]
+    direction LR
+    ing["Ingress hindsight02.devpanel.app<br/>through Kong: HTTPS only,<br/>HTTP gets 301"]
+    ui["UI<br/>Deployment → pod<br/>login with the access key"]
+    api["API<br/>Deployment → pod<br/>needs the API key"]
+    pg[("PostgreSQL + pgvector<br/>StatefulSet → pod<br/>volume on csi-cinder-high-speed")]
+    bk["Backup<br/>CronJob: pg_dump once a day<br/>to its own volume"]
+    sec["Secret, made before install:<br/>never in the chart or in git"]
+  end
+  user --> ing
+  ing -->|"/"| ui
+  ing -->|"/v1"| api
+  ui --> api
+  api --> pg
+  bk --> pg
+  sec -.->|"each pod gets only its own keys"| api
+  sec -.-> ui
+  sec -.-> pg
+```
+
+Every arrow goes through a Service, and a NetworkPolicy lets in only these arrows.
+
+For release `hindsight2` with `values-hindsight2.yaml`: 2 Deployments (API, UI), 3 Services, 1
+StatefulSet with its volume claim (PostgreSQL + pgvector), 1 Ingress, 3 NetworkPolicies, 1
+ServiceAccount, 1 CronJob with its volume claim (backup), and 2 `helm test` pods. One line per
+object and why: [chart/hindsight/README.md](chart/hindsight/README.md).
+
+```powershell
+helm template hindsight2 .\chart\hindsight -f .\values-hindsight2.yaml | Select-String '^kind:'
+```
+
+## Design decisions
+
+| Topic | Decision | Why |
 |---|---|---|
-| Secrets | `existingSecret: hindsight-secrets` | No key or password in git or in the values; the chart injects the Secret into the pods |
-| LLM | `anthropic` / `claude-haiku-5-5` | Hindsight calls the LLM on every retain (fact extraction) and reflect: many small calls, so a fast, cheap model. One line to change |
-| PostgreSQL | chart's `postgresql.enabled: false` + a pgvector StatefulSet, Service and NetworkPolicy in `extraObjects` | The chart's bundled PostgreSQL writes its password in plain text into the StatefulSet and the database URL. The replacement reads it from the Secret, and the chart's external-database mode does the same for the API. No fork |
-| Storage | `storageClassName: csi-cinder-high-speed`, 10Gi, ReadWriteOnce; image pinned `pgvector/pgvector:0.8.0-pg17` | OVH Cinder block storage, as the brief asks |
-| Ingress | class `kong`, host `hindsight01.devpanel.app`, `/` to the control plane, `/v1` to the API | DevPanel pointed `hindsight01`/`hindsight02.devpanel.app` at Kong (`51.81.200.179`) |
-| HTTPS | `cert-manager.io/cluster-issuer: letsencrypt-prod`, `kubernetes.io/tls-acme: "true"`, TLS secret `hindsight01-tls` | cert-manager issues a Let's Encrypt certificate |
-| HTTPS only | `konghq.com/protocols: https`, `konghq.com/https-redirect-status-code: "301"` | Without them plain HTTP served the app |
-| Database access | NetworkPolicy: port 5432 only from pods of this release | Nothing else in the namespace can reach the database |
-| Startup | API startup probe on `/health/live`, up to 10 minutes | The API downloads its models on the first start; liveness must not kill it meanwhile |
-| Resources | Explicit requests/limits for every component | The namespace LimitRange defaults (100m CPU, 256Mi) are far too small for the API |
-
-## Install
-
-Prerequisites: Helm ≥ 3.8 (OCI charts), a kube context for the namespace (here `prod@ovh-mks`).
-
-```powershell
-$APP = "<namespace>"
-.\create-secrets.ps1 -Namespace $APP          # once; asks for the LLM key in a hidden prompt
-helm template hindsight oci://ghcr.io/vectorize-io/charts/hindsight --version 1.3.0 -f values-ovh.yaml   # review
-helm install hindsight oci://ghcr.io/vectorize-io/charts/hindsight --version 1.3.0 --kube-context prod@ovh-mks -n $APP -f values-ovh.yaml
-kubectl --context prod@ovh-mks -n $APP rollout status deployment hindsight-api --timeout=10m
-kubectl --context prod@ovh-mks -n $APP get pods,pvc,certificate,ingress | Select-String hindsight
-```
-
-`create-secrets.ps1` keeps an existing database password (PostgreSQL only reads it when its volume
-is first initialised) and only replaces the LLM key. `kubectl describe secret hindsight-secrets`
-shows the key names and sizes, never the values.
-
-## Use
-
-UI: https://hindsight01.devpanel.app. API, per memory bank:
-
-```powershell
-$U = "https://hindsight01.devpanel.app/v1/default/banks/demo"
-Invoke-RestMethod -Method Post "$U/memories" -ContentType "application/json" -Body '{"items":[{"content":"..."}]}'   # retain
-(Invoke-RestMethod -Method Post "$U/memories/recall" -ContentType "application/json" -Body '{"query":"..."}').results.text
-(Invoke-RestMethod -Method Post "$U/reflect" -ContentType "application/json" -Body '{"query":"..."}').text
-```
+| Secrets | Nothing secret in values or git; `secrets.existingSecret` names a Secret made by `create-secrets.ps1` | A render check in the repo's harness fails if the chart ever renders a Secret, a literal secret value, or `envFrom` of a Secret |
+| Authentication | Hindsight's own: `ApiKeyTenantExtension` on the API (`Authorization: Bearer <key>`), access key login on the UI | The host is public and every retain/reflect call spends the LLM key. The cluster user cannot create Kong plugins (`kubectl auth can-i create kongplugins` → no), so it is done in the app |
+| Database | `postgresql.enabled` (in-cluster pgvector StatefulSet on Cinder) **or** `externalDatabase` (DevPanel's managed PostgreSQL) | DevPanel apps normally use a managed database; in-cluster needs no billed resource for this test |
+| Pod security | Every pod: non-root, no privilege escalation, all capabilities dropped, `seccompProfile: RuntimeDefault`, no service-account token | The fields of the Kubernetes Pod Security Standard "restricted" |
+| Service links | `enableServiceLinks: false` on every pod | Kubernetes would inject `HINDSIGHT_API_PORT`, `HINDSIGHT_API_SERVICE_HOST`, ... from any Service named `hindsight-api`; Hindsight reads `HINDSIGHT_API_*` as settings (seen on the older release's pod) |
+| Network | NetworkPolicies: PostgreSQL ← API and backup job; API ← UI, test pods, Kong's namespace; UI ← test pods, Kong's namespace | The namespace is shared with other apps |
+| HTTPS only | `konghq.com/protocols: https` + `konghq.com/https-redirect-status-code: "301"`, cert-manager `letsencrypt-prod` | TLS alone does not stop plain HTTP on Kong (its default answer would be 426) |
+| Startup | API startup probe on `/health/live`, up to 10 minutes; an init container waits for the database | A node's first pull of the 1.9 GB API image is slow, and the API must not start before PostgreSQL. (The models are inside the image: 1.8 GB under `/home/hindsight/.cache`, dated with the image build) |
+| Labels | Selectors use `name` + `instance` + `component`; the volume claim template carries selector labels only | A chart version bump must not change immutable fields; and the older release's NetworkPolicy selects `app.kubernetes.io/name=hindsight-pg`, which our pods must not carry |
 
 ## Test
 
 ```powershell
-.\test-hindsight.ps1          # read-only on the cluster: pods, storage, HTTPS, redirect, retain/recall/reflect
-.\test-hindsight.ps1 -Full    # also deletes the PostgreSQL pod (data must survive) and checks the NetworkPolicy
+helm test hindsight2 --kube-context prod@ovh-mks -n $APP
+.\test-hindsight.ps1 -Release hindsight2 -HostName hindsight02.devpanel.app          # no cluster change
+.\test-hindsight.ps1 -Release hindsight2 -HostName hindsight02.devpanel.app -Full    # also deletes the PostgreSQL pod and runs two probe pods
 ```
 
-Each run uses a fresh test bank and a random code word, and always deletes the bank at the end. It
-calls Kong's IP with `curl --resolve`, so a local DNS problem cannot fail it. On DevPanel all 12
-checks pass. Also verified by hand: an outsider pod gets `no response` from PostgreSQL while a pod
-with the release's label gets `accepting connections`; the volume's driver is `cinder.csi.openstack.org`.
+`helm test`: the API's `/health` and the UI answer; the API answers 401 without the key and 200
+with it; a pod that is not the API gets no answer from PostgreSQL.
 
-## Upgrade and rollback
+`test-hindsight.ps1` calls the public URL (Kong's IP with `curl --resolve`, so local DNS cannot
+fail it), reads the API key from the Secret into a temporary header file (never printed), uses a
+fresh bank with a random code word and always deletes it. Checks: pods ready, volume Bound on
+`csi-cinder-high-speed`, valid certificate, HTTP → 301, **API 401 without the key, UI API 401
+without a login**, retain / recall / reflect, and with `-Full`: the fact survives deleting the
+database pod, and an outsider pod reaches neither PostgreSQL nor the API.
+
+## Verified on the cluster (1 Dec)
+
+| What | Result |
+|---|---|
+| `helm test hindsight2` | both test pods `Succeeded` |
+| `test-hindsight.ps1 -Full` | 14 of 14 checks pass |
+| Public API without / with a wrong / with the right key | 401 / 401 / 200 |
+| UI without login; login with the access key | 307 to `/login`; session cookie `HttpOnly` + `Secure`, then 200 |
+| MCP endpoint (`/mcp`, inside the cluster) without the key | 401 |
+| Probes with authentication on | `/health`, `/health/live` stay 200; pods Ready |
+| PostgreSQL as non-root on a **fresh** volume (temporary release) and on the existing one | all processes uid 999, `CapEff` 0, seccomp filter on |
+| Outsider pod → API and UI, before / after the NetworkPolicies | 200 and 307 / no connection; Kong still reaches both |
+| Backup job | dump written, checked with `pg_restore --list` |
+| Restore | retain a fact → backup → delete the bank (recall finds nothing) → `restore-backup.ps1` → recall finds the fact |
+| Database password change (steps below) | API back with HTTP 200 |
+| Upgrade and rollback | `helm upgrade` then `helm rollback` back to the earlier revision |
+| Older release `hindsight` | untouched: `helm history hindsight` still ends on 29 Nov |
+
+Not tested: `externalDatabase` mode is verified by rendering only (`ci/external-db-values.yaml`);
+no managed database was created for this.
+
+## Operations
+
+**Upgrade and rollback.** Render before and after to see which objects change, then upgrade:
 
 ```powershell
-helm upgrade hindsight oci://ghcr.io/vectorize-io/charts/hindsight --version 1.3.0 --kube-context prod@ovh-mks -n $APP -f values-ovh.yaml
-helm history hindsight --kube-context prod@ovh-mks -n $APP
-helm rollback hindsight <revision> --kube-context prod@ovh-mks -n $APP --wait
+helm template hindsight2 .\chart\hindsight -f .\values-hindsight2.yaml > $env:TEMP\before.yaml   # then change values, render to after.yaml
+git --no-pager diff --no-index $env:TEMP\before.yaml $env:TEMP\after.yaml
+helm upgrade hindsight2 .\chart\hindsight -f .\values-hindsight2.yaml --kube-context prod@ovh-mks -n $APP --wait
+helm history hindsight2 --kube-context prod@ovh-mks -n $APP
+helm rollback hindsight2 <revision> --kube-context prod@ovh-mks -n $APP --wait
 ```
 
-Everything goes through Helm, so a rollback restores every object of the release together. Changes
-made with kubectl outside Helm would be lost on the next upgrade.
+A changed Deployment is a rolling restart. A changed StatefulSet restarts the database; its volume
+claim template and selector cannot be changed in place.
 
-## Uninstall
+**Backup and restore.** With `postgresql.backup.enabled`, a CronJob runs `pg_dump` nightly (02:17
+UTC) into the volume `hindsight2-pg-backup`, keeps 7 days, and the volume survives `helm uninstall`.
 
 ```powershell
-helm uninstall hindsight --kube-context prod@ovh-mks -n $APP
-kubectl --context prod@ovh-mks -n $APP delete pvc data-hindsight-pg-0   # the data; helm does not remove a StatefulSet's PVC
-kubectl --context prod@ovh-mks -n $APP delete secret hindsight-secrets hindsight01-tls
+kubectl --context prod@ovh-mks -n $APP create job hindsight2-backup-now --from=cronjob/hindsight2-pg-backup   # a backup right now
+.\restore-backup.ps1 -Release hindsight2            # newest dump; asks to type the release name
 ```
 
-## Limits and next steps
+The backup volume is in the same cluster and storage as the database: it protects against a lost
+or damaged database volume and against mistakes, not against losing the cluster.
 
-- **No authentication** (not in the requirements): anyone with the URL can use the UI and API and
-  spend the LLM key. Next: Kong `basic-auth`/`key-auth` (needs rights to create KongPlugins) or an
-  `oauth2-proxy` container in front of the control plane, which the chart supports. Set a spending
-  limit on the key.
-- **Backups**: the data survives pod restarts (tested), not the loss of the volume. Next: a nightly
-  `pg_dump` CronJob to object storage.
-- PostgreSQL is a single pod on a ReadWriteOnce volume: not highly available.
-- The API image is about 1.9 GB and downloads its models on every new pod (no model cache volume).
-  On the first install it restarted once because it started before the database was ready; an init
-  container that waits for PostgreSQL would avoid that.
+**Change the database password.** PostgreSQL reads `POSTGRES_PASSWORD` only when its volume is
+first initialised, so changing the Secret alone would lock the API out. In this order:
+
+1. In the database: `ALTER ROLE hindsight PASSWORD '<new>';` (letters and digits only: the value
+   goes into the database URL without encoding).
+2. Put the same value under `postgres-password` in the Secret.
+3. `kubectl rollout restart deployment hindsight2-api`.
+
+**Rotate the API key or the UI access key.** Change the value in the Secret, then restart both
+Deployments (`hindsight2-api`, `hindsight2-control-plane`): pods read the Secret only at start.
+
+**Uninstall.**
+
+```powershell
+helm uninstall hindsight2 --kube-context prod@ovh-mks -n $APP
+kubectl --context prod@ovh-mks -n $APP delete pvc data-hindsight2-pg-0 hindsight2-pg-backup   # the data and the backups: kept on purpose
+kubectl --context prod@ovh-mks -n $APP delete secret hindsight2-secrets hindsight02-tls
+```
+
+## Limits
+
+- **One shared key each.** The API key and the UI access key are single shared secrets: no users,
+  no roles. Enough to stop strangers spending the LLM key; per-user access needs an identity
+  provider in front (for example `oauth2-proxy`).
+- **PostgreSQL is a single pod** on a ReadWriteOnce volume: not highly available. For production
+  use the `externalDatabase` mode with DevPanel's managed PostgreSQL.
+- **Backups stay in the cluster** (see above). Off-site copies need object storage.
+- **The older release `hindsight` (hindsight01) still runs the official chart without
+  authentication.** It was left untouched on purpose; removing it is DevPanel's call.
+- Moving that release onto this chart is not an in-place upgrade (the StatefulSet selectors differ):
+  it would be back up, uninstall, install, restore.

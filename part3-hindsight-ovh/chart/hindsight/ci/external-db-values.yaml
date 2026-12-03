@@ -1,0 +1,16 @@
+# Render-only value set for helm lint / helm template / the render check (tools/lib/checks.js).
+# External (managed) PostgreSQL with its password in a separate Secret, TLS to the database,
+# Ingress off. This mode is verified by rendering only: no managed database exists to test
+# against (INVARIANTS I17 for the admin step a real one needs).
+secrets:
+  existingSecret: hindsight-ci-secrets
+externalDatabase:
+  host: postgres-ci.example.com
+  port: 20184
+  database: hindsight
+  user: hindsight_app
+  existingSecret: hindsight-ci-db
+  passwordKey: password
+  sslMode: require
+ingress:
+  enabled: false
