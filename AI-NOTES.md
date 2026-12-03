@@ -80,7 +80,7 @@ flowchart LR
 ## Every mistake so far
 
 <details>
-<summary>The full log (25 rows; other files refer to these row numbers)</summary>
+<summary>The full log (29 rows; other files refer to these row numbers)</summary>
 
 | # | Part | What the AI assumed | How it was caught | Fix |
 |---|---|---|---|---|
@@ -111,6 +111,8 @@ flowchart LR
 | 25 | 1 | Wrote the database backup straight to its final name, let a failure's status drop the backup name, overlaid the files archive without a files backup, and called sudo without checking it works | An independent review comparing with an earlier implementation; confirmed by the user in dp-import.bash | Backups go to `.part`, are checked, then renamed (stale `.part` removed); the failed status keeps `backup=`/`files_backup=` and the command prints `Rollback:` with INSTALL section 9; the files folder is backed up and its contents swapped; `sudo -n true` probe; tests for each, red first |
 | 26 | 1 | Counted the importer lock's age from when it was taken, and read every failed webhook call as "nothing was imported" | Checking a review of the two webhook calls (3 Dec): an import past two hours could get a second run beside it; a call that timed out after the console took it was reported as not imported, and the cleanup call sent after a timeout could start that import itself | The heartbeat touches the lock; only a 4xx answer means nothing was imported, no answer means read the status file; the cleanup call only after a final state; tests red first |
 | 27 | 1 | Its fix for #26 touched the lock from the heartbeat, without asking what happens when the importer dies first | Writing a test for the review's next question (are ok, error, refused really final): after `kill -9` of the importer, its orphaned heartbeat kept the lock fresh, which would block every later import for good | The heartbeat exits when its importer is gone (`kill -0 $$`) and never creates the lock (`touch -c`); the kill -9 test fails on the first fix and passes now |
+| 28 | 1 | Wrote the way back from a `--replace` as a 14-line runbook in INSTALL.md (option file, DROP pipeline, tar, chown) and recorded the demo typing it | The owner, watching the recording (3 Dec): no developer would type that | `.devpanel/dp-restore.sh`: one command with the time stamp the add-on now prints after every `--replace` and in the `Rollback:` line; restore.test.js written first; importer 2, so the app always has it |
+| 29 | 1 | The test stub recorded a call's arguments before its stdin, and the restore heartbeat test lists the calls while the restore runs | A full run of the Part 1 tests (3 Dec): that test failed once with ENOENT on `0001-sudo.stdin`, 83 of 84 passed: it read a call the stub was still recording | The stub writes `.stdin` first and renames `.args` into place last, so a listed call is always complete; a check that lists a call while its stdin is still being written failed on the old stub and passes now |
 
 
 **Part 3: found by reading the chart, not by a failure.** Before installing, the chart's templates showed that its bundled PostgreSQL writes the password in plain text into the StatefulSet and the database URL. The values file turns it off and declares the same pgvector database through `extraObjects`, with the password from the Secret.

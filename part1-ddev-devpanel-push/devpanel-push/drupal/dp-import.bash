@@ -9,7 +9,7 @@
 #   - details: .logs/dp-import-<time>.log (outside the docroot).
 set -eEu -o pipefail
 shopt -s nullglob
-IMPORTER_VERSION=1
+IMPORTER_VERSION=2
 JOB_FORMAT=1
 APP_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOGS="$APP_ROOT/.logs"

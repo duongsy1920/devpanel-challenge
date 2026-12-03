@@ -90,7 +90,7 @@ Expected end of the output:
     start
     ...
     cache-rebuild
-Import OK: 62 tables, 143 files (importer 1, mode load).
+Import OK: 62 tables, 143 files (importer 2, mode load).
 ==> Deleting the status file on the app
     deleted
 ```
@@ -113,30 +113,16 @@ If this machine cannot resolve `*.devpanel.app`, run it as `DP_RESOLVE_IP=51.81.
 
 ## 9. Roll back
 
-- Undo a `--replace` (or a failed one: the `Rollback:` line names the backups), in the app's Code Server
-  terminal. A run writes `.logs/backup-before-replace-<T>.sql.gz` (database) and, when the files folder was
-  not empty, `.logs/files-before-replace-<T>.tgz` (files), with the same time stamp `<T>`. Only complete,
-  checked backups get these names. Like the importer, the database part uses a private option file: the
-  image's MariaDB client rejects the database's self-signed certificate otherwise (AI-NOTES #9).
+- Undo a `--replace`, or a failed one. After every `--replace` the command prints the way back, for example
+  `To undo it, in the app's Code Server terminal: sh /var/www/html/.devpanel/dp-restore.sh 20261203-084538`; a failed
+  one prints it in its `Rollback:` line. Open the app's Code Server terminal and run that line:
   ```
-  cd /var/www/html
-  ls -1t .logs/backup-before-replace-*.sql.gz .logs/files-before-replace-*.tgz
-  T=20261201-172918          # the time stamp the add-on printed
-  # Database
-  C="$(mktemp)"
-  printf '[client]\nhost=%s\nport=%s\nuser=%s\npassword="%s"\n[client-mariadb]\ndisable-ssl-verify-server-cert\n' \
-    "$DB_HOST" "${DB_PORT:-3306}" "$DB_USER" "$DB_PASSWORD" > "$C"
-  { echo 'SET FOREIGN_KEY_CHECKS=0;'; mysql --defaults-file="$C" "$DB_NAME" -N -e 'SHOW TABLES' | sed 's/.*/DROP TABLE `&`;/'; } \
-    | mysql --defaults-file="$C" "$DB_NAME"
-  gunzip -c ".logs/backup-before-replace-$T.sql.gz" | mysql --defaults-file="$C" "$DB_NAME"
-  rm -f "$C"
-  # Files, if .logs/files-before-replace-$T.tgz exists: the folder gets exactly the backed-up files
-  S="$(sudo -n true 2>/dev/null && echo 'sudo -n')"; F=web/sites/default/files   # <docroot>/sites/default/files
-  $S find "$F" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-  $S tar -xzf ".logs/files-before-replace-$T.tgz" -C "$F"
-  $S chown -R www-data:www-data "$F"
-  vendor/bin/drush cache:rebuild
+  sh /var/www/html/.devpanel/dp-restore.sh 20261203-084538
   ```
+  It puts back the database and, when that run backed them up, the files, then rebuilds the cache and
+  ends with `Restore OK`. Content changed on the app since that `--replace` is lost. Lost the time stamp?
+  `sh /var/www/html/.devpanel/dp-restore.sh` alone lists the restore points (3 are kept) and changes nothing. If it
+  stops half-way, run the same line again: it starts by dropping every table.
 - Undo a code change: `git revert <commit> && git push` (the webhook redeploys).
 - Remove the add-on: `ddev add-on remove devpanel-push`. Then delete `.devpanel/`, `.ddev/devpanel-push.conf`,
   and the DevPanel include lines at the end of `settings.php` if you no longer deploy to DevPanel.
@@ -155,7 +141,7 @@ prints how to remove them (`git filter-repo`, then a force push), which you deci
 | `Error: uncommitted changes` | Commit your work first |
 | `no complete DevPanel target ...` | Run `ddev devpanel-push --setup` |
 | `this repository still tracks .devpanel/dumps` | Run a plain `ddev devpanel-push` first |
-| `... does not have importer 1` | Run a plain `ddev devpanel-push` and wait for the deploy |
+| `... does not have importer 2` | Run a plain `ddev devpanel-push` and wait for the deploy |
 | `app ... is not running` | Start (unpause) the app in the console; `devpanel upload` needs a running app |
 | `Not logged in` | `devpanel login` (the CLI does not refresh an expired login) |
 | `no Command Access Token in ...` | Create it under Account > Command Access Token and save it in `~/.devpanel/cmd-token.txt` |
@@ -165,5 +151,6 @@ prints how to remove them (`git filter-repo`, then a force push), which you deci
 | `No answer from the console` | The import may have started anyway; the command reads its status file and reports the result |
 | `The result is unknown` | Read `.logs/dp-import-*.log` on the app (Code Server) before running the command again: the import may still be running |
 | `Cannot read https://... (HTTP 000)` | This machine cannot resolve the app host: set `DP_RESOLVE_IP` |
+| `an import or a restore is running` (from `dp-restore.sh`) | Wait for it to finish, then run the same line again |
 | `the importer stopped responding at step ...` | Read `.logs/dp-import-*.log` on the app |
 | Webhook fails at once; the Webhook CD log shows `URL rejected: Port number was not a decimal number` | `DP_USERNAME` contains an email: set it to the git host username |

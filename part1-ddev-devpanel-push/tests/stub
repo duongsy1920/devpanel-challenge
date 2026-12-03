@@ -6,8 +6,10 @@ name="${0##*/}"
 n=$(( $(cat "$STUB_CALLS/.n" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STUB_CALLS/.n"
 rec="$STUB_CALLS/$(printf '%04d' "$n")-$name"
-printf '%s\n' "$@" > "$rec.args"
 if [ -t 0 ]; then : > "$rec.stdin"; else cat > "$rec.stdin"; fi
+# A test lists the calls by their .args file, sometimes while this one runs: .args comes last, renamed into
+# place, so a listed call always has its whole stdin.
+printf '%s\n' "$@" > "$rec.args.tmp" && mv "$rec.args.tmp" "$rec.args"
 if [ -f "$STUB_HANDLERS/$name" ]; then
   exec bash "$STUB_HANDLERS/$name" "$@" < "$rec.stdin"
 fi

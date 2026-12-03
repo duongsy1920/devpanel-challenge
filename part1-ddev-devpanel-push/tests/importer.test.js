@@ -47,7 +47,7 @@ describe('load into an empty database', () => {
     assert.strictEqual(st.tables, '2');
     assert.strictEqual(st.files, '2');
     assert.strictEqual(st.backup, 'none');
-    assert.strictEqual(st.importer, '1');
+    assert.strictEqual(st.importer, '2');
     assert.match(sqlCalls()[0].stdin, /CREATE TABLE `node`/);
     assert.strictEqual(fs.readFileSync(path.join(sb.app, 'web/sites/default/files/docs/a.pdf'), 'utf8'), 'pdf');
     assert.deepStrictEqual(appFiles(), [], 'uploads must be gone from the app root');
