@@ -10,7 +10,7 @@ Three independent deliverables, one folder each, one branch + PR per part.
 |---|---|---|
 | 1. Package a DDEV site and push it to DevPanel | `part1-ddev-devpanel-push/` | `part-1-ddev-devpanel-push` |
 | 2. Friendly page for Kong's 503 | `part2-kong-error-page/` | `part-2-kong-error-page` |
-| 3. Helm chart for Hindsight on OVH | `part3-hindsight-ovh/` | `part-3-hindsight-ovh` |
+| 3. Helm chart for Hindsight on OVH | `part3-hindsight-ovh/` | `part-3-hindsight-ovh`; own chart: `part3-own-chart` |
 
 ## Environment
 

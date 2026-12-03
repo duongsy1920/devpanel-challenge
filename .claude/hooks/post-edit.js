@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * PostToolUse check for Edit | Write (INVARIANTS I9, I10), using tools/lib/checks.js:
+ * PostToolUse check for Edit | Write (INVARIANTS I9, I10, and I14, I16, I19, I21 through P3), using tools/lib/checks.js:
  *   P1 bash scripts (.sh, or a #! line naming bash/sh): LF endings, bash -n through Git Bash
- *   P2 part3-hindsight-ovh/*.yaml: helm lint + helm template against the pinned chart
+ *   P2 part3-hindsight-ovh/values-ovh.yaml: helm lint + helm template against the pinned upstream chart
+ *   P3 a file of the own chart (part3-hindsight-ovh/chart/hindsight) or values-hindsight2.yaml: helm lint +
+ *      helm template with every value set, and the render checks R1-R7 (I14, I16, I19, I21)
  * Exit 2 + stderr: Claude sees the problem (the edit already happened). Exit 0, no output: nothing to say.
  * Files changed through shell commands are not seen here; tools/check.ps1 (/verify) checks everything.
  */

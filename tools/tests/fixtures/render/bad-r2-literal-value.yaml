@@ -1,0 +1,23 @@
+# Fixture for tools/tests/chart.test.js: must FAIL the I16 render check with R2 only, twice:
+# a secret-named env var with a literal value, and one read from a ConfigMap instead of a Secret.
+---
+# Source: fixture/templates/api-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture-api
+spec:
+  template:
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: api
+          image: ghcr.io/vectorize-io/hindsight-api:1.3.0
+          env:
+            - name: POSTGRES_PASSWORD
+              value: "fixture"
+            - name: HINDSIGHT_API_LLM_API_KEY
+              valueFrom:
+                configMapKeyRef:
+                  name: fixture
+                  key: llm

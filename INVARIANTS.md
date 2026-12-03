@@ -6,8 +6,8 @@ test that proves the check can fail; every fact says where it comes from, how an
 automation backlog. When the agent gets something wrong: tighten a rule here, then the check, then show
 the check blocks it.
 
-Check IDs: G0-G13 `.claude/hooks/guard.js` (PreToolUse), P1-P2 `.claude/hooks/post-edit.js`
-(PostToolUse), PC1-PC3 `.githooks/pre-commit`. Patterns and targets live once, in `tools/lib/policy.js`.
+Check IDs: G0-G13 `.claude/hooks/guard.js` (PreToolUse), P1-P3 `.claude/hooks/post-edit.js`
+(PostToolUse), PC1-PC3 `.githooks/pre-commit`, R1-R7 `tools/lib/render.js` (on rendered manifests, run by P3). Patterns and targets live once, in `tools/lib/policy.js`.
 Run every check with `/verify` (`tools/check.ps1`).
 
 ## Rules
@@ -58,9 +58,9 @@ Run every check with `/verify` (`tools/check.ps1`).
 - **Proven by:** post-edit.test.js, check.test.js
 
 ### I10. Part 3 values render against the pinned chart
-- **Rule:** `part3-hindsight-ovh/*.yaml` pass `helm lint` and `helm template` against `oci://ghcr.io/vectorize-io/charts/hindsight` 1.3.0, cached in `.cache/charts`. Misspelled keys are not caught (F8).
-- **Enforced by:** post-edit.js P2; check.ps1.
-- **Proven by:** post-edit.test.js, check.test.js
+- **Rule:** `part3-hindsight-ovh/values-ovh.yaml` (the first delivery, release `hindsight`) passes `helm lint` and `helm template` against `oci://ghcr.io/vectorize-io/charts/hindsight` 1.3.0, cached in `.cache/charts`; misspelled keys are not caught (F8). The own chart `part3-hindsight-ovh/chart/hindsight` (release `hindsight2`) passes both with each `ci/*-values.yaml` and with `values-hindsight2.yaml`, and every render passes R1-R7 (I14, I16, I19, I21).
+- **Enforced by:** post-edit.js P2 (values-ovh.yaml) and P3 (any file of the own chart, or values-hindsight2.yaml); check.ps1.
+- **Proven by:** post-edit.test.js, check.test.js, chart.test.js
 
 ### I11. Every check is proven by a test that makes it fail, and all run from one entry point
 - **Rule:** each check has a test with an input it must reject, written and run red before the check exists; `tools/check.ps1` (/verify) runs them all; this file stays complete.
@@ -72,12 +72,76 @@ Run every check with `/verify` (`tools/check.ps1`).
 - **Enforced by:** guard.js G1 (deny exec, naming the alternatives), G11 (ask before `devpanel upload`, `ddev devpanel-push --data|--replace` and any curl to the console webhook); permissions deny `devpanel exec*`, ask `devpanel upload*`, `ddev devpanel-push --data*|--replace*`, `curl *console.devpanel.com/webhooks*`.
 - **Proven by:** guard.test.js, settings.test.js
 
-### I13. Anything a part publishes on the internet is tested from outside
-- **Rule:** every endpoint a part publishes is tested from outside the cluster with no credentials, with wrong credentials and with the right ones, each case asserting the expected response.
-- **Enforced by:** [not yet enforced] (the Part 3 rework adds the test)
+## Hindsight on the shared cluster (Part 3)
+
+### I13. The control plane listens on port 3000
+- **Rule:** the control plane listens on port 3000 (upstream chart 1.3.0: `HINDSIGHT_CP_PORT: "3000"`, Service and probes on 3000).
+- **Enforced by:** test-hindsight.ps1 check 3 (`/` is the control plane through the Ingress) and the chart's `helm test`, on the cluster; before install, chart.test.js checks the render (container port, env, Service).
+- **Proven by:** chart.test.js
+
+### I14. The API needs a startupProbe of at least 10 minutes
+- **Rule:** the API needs a startupProbe of at least 10 minutes (`/health/live`), or liveness kills it before it is ready: a node's first pull of the 1.9 GB image and the first migration are slow. The models are inside the image, not downloaded at start (checked on the pod, 1 Dec: 1.8 GB under `/home/hindsight/.cache` dated with the image build, about 620 KB of metadata fetched at start; AI-NOTES #31).
+- **Enforced by:** render check R7 (`checkPodSecurity` in `tools/lib/render.js`: periodSeconds x failureThreshold >= 600 on the hindsight-api container), through post-edit P3, check.ps1 and `node tools/lib/checks.js --podsec <file>`.
+- **Proven by:** chart.test.js (fixture `tools/tests/fixtures/podsec/bad-r7-short-startup-probe.yaml`)
+
+### I15. Kong needs the HTTPS-only annotations on the Ingress
+- **Rule:** Kong needs `konghq.com/protocols: https` and `konghq.com/https-redirect-status-code: "301"` on the Ingress: TLS alone does not stop plain HTTP (AI-NOTES #15).
+- **Enforced by:** test-hindsight.ps1 redirect check, on the cluster; before install, chart.test.js checks both annotations in the render.
+- **Proven by:** chart.test.js
+
+### I16. Database passwords and API keys reach a container only through secretKeyRef
+- **Rule:** database passwords and API keys reach a container only through `env[].valueFrom.secretKeyRef`: never a literal `value`, never `envFrom` of a whole Secret, no chart-rendered `kind: Secret`, no password inside a URL (only `$(VAR)`).
+- **Enforced by:** render checks R1-R4 (`checkRendered` in `tools/lib/render.js`) on every render of the own chart, through post-edit P3 and check.ps1; `node tools/lib/checks.js --render <file>` on a rendered file.
+- **Proven by:** chart.test.js (fixtures `tools/tests/fixtures/render/bad-r1-*.yaml` to `bad-r4-*.yaml`, and the upstream chart's default render)
+
+### I17. Managed PostgreSQL needs a one-time admin step
+- **Rule:** on DevPanel's managed PostgreSQL the app user cannot `CREATE EXTENSION vector` or create tables in `public`: externalDatabase mode needs a one-time admin step, `CREATE EXTENSION IF NOT EXISTS vector;` and `GRANT USAGE, CREATE ON SCHEMA public TO <app user>;`, shown in README, INSTALL and NOTES.txt.
+- **Enforced by:** [not yet enforced] review.
 - **Proven by:** nothing yet
 
-### I14. Data never travels in git; Part 1 moves it with the DevPanel CLI
+### I18. A new release carries no label another release's NetworkPolicy selects
+- **Rule:** a new release must not carry labels that another release's NetworkPolicy selects (the live `hindsight` policy selects `app.kubernetes.io/name=hindsight-pg` and admits `instance=hindsight`: a pod with that label would be opened to the other release).
+- **Enforced by:** [not yet enforced] review: compare `kubectl get networkpolicy -o yaml` selectors with the chart's rendered pod labels before installing.
+- **Proven by:** nothing yet
+
+### I19. Every pod of our charts sets enableServiceLinks: false
+- **Rule:** every pod of our charts sets `enableServiceLinks: false`. Kubernetes injects `<SERVICE>_PORT`, `<SERVICE>_SERVICE_HOST`, `<SERVICE>_PORT_<n>_TCP_*` for every Service in the namespace; Hindsight reads `HINDSIGHT_API_*` as configuration, and the live release's Service `hindsight-api` injects exactly those names (confirmed on the live pod, AI-NOTES #30).
+- **Enforced by:** render check R5 (`checkRendered` in `tools/lib/render.js`), through post-edit P3, check.ps1 and `node tools/lib/checks.js --render <file>`.
+- **Proven by:** chart.test.js (fixture `tools/tests/fixtures/render/bad-r5-service-links.yaml`)
+
+### I20. Anything published on the internet requires authentication
+- **Rule:** anything published on the internet requires authentication (the chart's `auth.enabled`: API key on the API through `ApiKeyTenantExtension`, access key on the UI; the cluster user cannot create Kong plugins). A public URL is tested by calling it without credentials, not by reading the config (AI-NOTES #32).
+- **Enforced by:** the chart's `helm test` (401 without the key, 200 with it) and test-hindsight.ps1 (API 401, UI API 401), on the cluster; before install, chart.test.js checks that the render wires both keys from the Secret.
+- **Proven by:** chart.test.js
+
+### I21. Every pod of our charts meets Pod Security "restricted"
+- **Rule:** every pod of our charts meets Pod Security "restricted": `runAsNonRoot`, no privilege escalation, all capabilities dropped, `seccompProfile: RuntimeDefault`; PostgreSQL runs as uid 999 from the start.
+- **Enforced by:** render check R6 (`checkPodSecurity` in `tools/lib/render.js`: per pod spec, one `allowPrivilegeEscalation: false`, `runAsNonRoot: true` and `drop: [ALL]` per container, a seccompProfile, no `privileged` or `runAsUser: 0`), through post-edit P3, check.ps1 and `node tools/lib/checks.js --podsec <file>`. The check reads the render, not the running pod: last checked on the pods 1 Dec (`/proc/1/status`: `CapEff` 0, `Seccomp` 2, all processes uid 999, on a fresh and on an existing volume).
+- **Proven by:** chart.test.js (fixture `tools/tests/fixtures/podsec/bad-r6-unhardened-container.yaml`, and the upstream chart's default render)
+
+### I22. In the shared namespace each component accepts only the pods that need it
+- **Rule:** in the shared namespace each component accepts only the pods that need it (PostgreSQL: API and backup job; API: UI, test pods, Kong's namespace; UI: test pods, Kong's namespace).
+- **Enforced by:** `helm test` (db isolation) and test-hindsight.ps1 `-Full` (an outsider pod reaches neither PostgreSQL nor the API), on the cluster; before install, chart.test.js checks that the render has a NetworkPolicy for each component.
+- **Proven by:** chart.test.js
+
+### I23. A backup counts only once a restore from it has been run
+- **Rule:** a backup counts only once a restore from it has been run.
+- **Enforced by:** [not yet enforced] review; the restore run is recorded in `part3-hindsight-ovh/README.md` ("Verified on the cluster"), script `restore-backup.ps1`.
+- **Proven by:** nothing yet
+
+### I24. A platform fact says how it was checked
+- **Rule:** a platform fact in a rule, a README or a values comment says how it was checked (command or source, and the date), or is marked as not verified. A fact copied from upstream docs or from an AI answer is not verified (AI-NOTES #31, #33).
+- **Enforced by:** [not yet enforced] review (the F-blocks of this file are checked by invariants.test.js; READMEs and values comments are not).
+- **Proven by:** nothing yet
+
+## Publishing, and Part 1 data
+
+### I25. Anything a part publishes on the internet is tested from outside
+- **Rule:** every endpoint a part publishes is tested from outside the cluster with no credentials, with wrong credentials and with the right ones, each case asserting the expected response.
+- **Enforced by:** [not yet enforced] (Part 3 calls its public URLs without credentials in test-hindsight.ps1 and `helm test`, I20; there is no offline check)
+- **Proven by:** nothing yet
+
+### I26. Data never travels in git; Part 1 moves it with the DevPanel CLI
 - **Rule:** `ddev devpanel-push` alone ships code; `--data` and `--replace` export locally, `devpanel upload` the database, the files and then the job, and start `.devpanel/dp-import.sh` through the console Command webhook. The Command Access Token reaches curl only on stdin, never an argument, output, log or the repo, and is sent only to the console. The importer prints nothing (public log), refuses a non-empty database unless `--replace` (a refusal on purpose: state=refused and exit 0, so the app's Activities show no error, while the command exits 1), backs up the database and, when not empty, the files folder before any change (each written to `.part`, checked, then renamed; 3 of each kept; one time stamp), keeps the backup names in a failed status so the command prints a `Rollback:` line with the one command that restores them (`sh /var/www/html/.devpanel/dp-restore.sh <time stamp>`, which checks both backups before any change and takes the same lock), swaps the files folder's contents instead of overlaying them, uses sudo only after `sudo -n true` succeeds, and its public status file is deleted after the add-on's final read, or by any importer run once older than one hour. Importer runs never overlap: a lock that the heartbeat touches, so only a lock untouched for two hours counts as left behind; the heartbeat stops as soon as its importer is gone (killed, out of memory), so it can never keep a lock or a status alive. Once written, ok, error and refused are never rewritten. The command says nothing was imported only when the console answered 4xx or no token was sent; without an answer it reads the status file. The cleanup call runs the same importer, so it is sent only after a final state (ok, error, refused) was read; otherwise the command says the result is unknown.
 - **Enforced by:** part1-ddev-devpanel-push tests: push.test.js (code only, old repos stop tracking dumps), data.test.js (upload order and IDs, token on stdin only, one simple command, status deleted, failures and stalls reported, typed confirmation for --replace, no answer is not "nothing was imported", a timed-out call still reports the real result, a dropped connection while polling is unknown, no cleanup call before a final state), importer.test.js (silent, refuses, backup first, chown only the files folder, sudo -n, one-hour sweep, heartbeat race, heartbeat keeps the lock fresh, a killed importer's heartbeat stops, final states are never rewritten), restore.test.js (lists without changing, refuses a bad time stamp or a broken backup before any change, drops every table then loads, swaps the files, never beside an import, heartbeat keeps the lock fresh), re-config.test.js (deploys import nothing).
 - **Proven by:** part1-ddev-devpanel-push/tests/push.test.js, part1-ddev-devpanel-push/tests/data.test.js, part1-ddev-devpanel-push/tests/importer.test.js, part1-ddev-devpanel-push/tests/re-config.test.js

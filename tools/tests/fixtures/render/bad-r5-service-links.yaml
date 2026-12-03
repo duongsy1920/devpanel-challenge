@@ -1,0 +1,30 @@
+# Fixture for tools/tests/chart.test.js: must FAIL the render check with R5 only, once.
+# The Deployment sets enableServiceLinks: false; the test Pod does not, so it would receive
+# HINDSIGHT_API_PORT, HINDSIGHT_API_SERVICE_HOST, ... from a Service named hindsight-api (I19).
+---
+# Source: fixture/templates/api-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture-api
+spec:
+  template:
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: api
+          image: ghcr.io/vectorize-io/hindsight-api:1.3.0
+---
+# Source: fixture/templates/tests/test-connection.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fixture-test-connection
+  annotations:
+    helm.sh/hook: test
+spec:
+  restartPolicy: Never
+  containers:
+    - name: test
+      image: curlimages/curl:8.11.1
+      command: ["curl", "-fsS", "http://fixture-api:8888/health"]

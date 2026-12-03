@@ -1,0 +1,42 @@
+# Fixture for tools/tests/chart.test.js: must PASS the I16 render check (tools/lib/checks.js checkRendered).
+# Covers the allowed shapes: secretKeyRef, list at the same indent as its key, envFrom of a
+# ConfigMap, a URL built from $(POSTGRES_PASSWORD), non-secret literals, a ConfigMap object.
+---
+# Source: fixture/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixture
+data:
+  HINDSIGHT_API_LLM_PROVIDER: anthropic
+---
+# Source: fixture/templates/api-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fixture-api
+spec:
+  template:
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: api
+          image: ghcr.io/vectorize-io/hindsight-api:1.3.0
+          envFrom:
+            - configMapRef:
+                name: fixture
+          env:
+          - name: POSTGRES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: fixture-secrets
+                key: postgres-password
+          - name: HINDSIGHT_API_LLM_API_KEY
+            valueFrom:
+              secretKeyRef:
+                key: HINDSIGHT_API_LLM_API_KEY
+                name: fixture-secrets
+          - name: HINDSIGHT_API_DATABASE_URL
+            value: "postgresql://hindsight:$(POSTGRES_PASSWORD)@fixture-pg:5432/hindsight"
+          - name: HINDSIGHT_API_LLM_MAX_TOKENS
+            value: "4096"

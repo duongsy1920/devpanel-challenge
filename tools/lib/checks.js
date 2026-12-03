@@ -2,14 +2,18 @@
 /**
  * File checks shared by .claude/hooks/post-edit.js (one file) and tools/check.ps1 (whole tree):
  *   P1 (I9)  bash scripts: LF line endings, bash -n through Git Bash (bash on PATH is WSL here, F7)
- *   P2 (I10) Part 3 values: helm lint + helm template against the pinned upstream chart. The chart has
- *            no values schema (F8), so this catches YAML and rendering errors, not misspelled keys.
+ *   P2 (I10) Part 3 values-ovh.yaml: helm lint + helm template against the pinned upstream chart. The chart
+ *            has no values schema (F8), so this catches YAML and rendering errors, not misspelled keys.
+ *   P3 (I10) Part 3 own chart: helm lint + helm template with each ci/*-values.yaml and values-hindsight2.yaml;
+ *            every render passes R1-R7 (render.js: I14, I16, I19, I21).
  * CLI: node tools/lib/checks.js [--root <dir>]  -> PASS/FAIL lines, exit 1 if anything failed.
+ *      node tools/lib/checks.js --render|--podsec <rendered.yaml>...  -> R1-R5 | R6-R7 on rendered manifests.
  */
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const P = require('./policy.js');
+const { checkRendered, checkPodSecurity } = require('./render.js');
 
 const WIN = process.platform === 'win32';
 const same = (a, b) => (WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
@@ -85,8 +89,43 @@ function checkHelmValues(file) {
   return problems;
 }
 
+// P3: value sets of the own chart. Each ci/*-values.yaml (chart-testing convention: the defaults need an
+// existing Secret, so they are not rendered bare) and each install values file kept outside the chart.
+function ownChartValueSets(dir, outside) {
+  const ci = path.join(dir, 'ci');
+  const sets = fs.existsSync(ci) ? fs.readdirSync(ci).filter((n) => /-values\.ya?ml$/.test(n)).sort().map((n) => path.join(ci, n)) : [];
+  return [...sets, ...outside.filter((v) => fs.existsSync(v))];
+}
+
+function checkOwnChart(dir = path.join(P.PROJECT_DIR, P.OWN_CHART.dir), outside = P.OWN_CHART.values.map((v) => path.join(P.PROJECT_DIR, v))) {
+  const problems = [];
+  const errorLines = (r) => `${r.stderr}\n${r.stdout}`.split(/\r?\n/).filter((l) => /error/i.test(l)).join('\n');
+  for (const v of ownChartValueSets(dir, outside)) {
+    const label = `-f ${path.basename(path.dirname(v)) === 'ci' ? 'ci/' : ''}${path.basename(v)}`;
+    const lint = spawnSync('helm', ['lint', dir, '-f', v], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    if (lint.error) problems.push(`helm lint ${label}: ${lint.error.message}`);
+    else if (lint.status !== 0) problems.push(`helm lint ${label}: ${firstLines(errorLines(lint) || lint.stdout, 2)}`);
+    const tpl = spawnSync('helm', ['template', P.OWN_CHART.release, dir, '-f', v], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    if (tpl.error || tpl.status !== 0) {
+      problems.push(`helm template ${label}: ${firstLines(tpl.error ? tpl.error.message : (errorLines(tpl) || tpl.stderr), 2)}`);
+      continue;
+    }
+    problems.push(...[...checkRendered(tpl.stdout), ...checkPodSecurity(tpl.stdout)].map((e) => `${label}: ${e}`));
+  }
+  return problems;
+}
+
+const isInside = (file, dir) => { const r = path.relative(dir, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+
+/** True for a file of the own chart or one of its install values files: they share one check, P3. */
+function isOwnChartFile(file) {
+  const abs = path.resolve(file);
+  return isInside(abs, path.join(P.PROJECT_DIR, P.OWN_CHART.dir)) || P.OWN_CHART.values.some((v) => same(abs, path.join(P.PROJECT_DIR, v)));
+}
+
 /** Checks one file; null when no check applies to it. */
 function checkFile(file) {
+  if (isOwnChartFile(file)) return { kind: 'chart', problems: checkOwnChart() };
   if (P.HINDSIGHT_CHART.valuesRe.test(file.replace(/\\/g, '/'))) return { kind: 'helm', problems: checkHelmValues(file) };
   if (fs.existsSync(file) && fs.statSync(file).isFile() && isBashScript(file)) return { kind: 'bash', problems: checkBashFile(file) };
   return null;
@@ -116,15 +155,45 @@ function main(argv) {
   const lines = [];
   let failed = 0;
   try { lines.push(`PASS tool git-bash ${findGitBash()}`); } catch (e) { failed++; lines.push(`FAIL tool git-bash -> ${e.message}`); }
+  let ownChartDone = false;
   for (const file of walk(root)) {
+    // The own chart is checked once, under its directory name, not once per file in it.
+    const own = isOwnChartFile(file);
+    if (own && ownChartDone) continue;
     const r = checkFile(file);
     if (!r) continue;
-    const rel = path.relative(root, file).replace(/\\/g, '/');
+    if (own) ownChartDone = true;
+    const rel = own ? P.OWN_CHART.dir : path.relative(root, file).replace(/\\/g, '/');
     if (r.problems.length) { failed++; lines.push(`FAIL ${r.kind} ${rel} -> ${r.problems.join('; ')}`); } else lines.push(`PASS ${r.kind} ${rel}`);
   }
   process.stdout.write(`${lines.join('\n')}\n`);
   process.exitCode = failed ? 1 : 0;
 }
 
-if (require.main === module) main(process.argv.slice(2));
-module.exports = { findGitBash, isBashScript, checkBashFile, checkHelmValues, checkFile, walk };
+// Windows PowerShell 5.1 saves `helm template ... > x.yaml` as UTF-16LE with a BOM; read as UTF-8 it matched
+// no rule and a failing render passed. Decode by the BOM.
+function readText(file) {
+  const b = fs.readFileSync(file);
+  if (b[0] === 0xff && b[1] === 0xfe) return b.toString('utf16le', 2);
+  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return b.toString('utf8', 3);
+  return b.toString('utf8');
+}
+
+// --render (R1-R5) and --podsec (R6-R7) on manifests already rendered: shows a fixture failing without a chart.
+function renderCli(files, check, kind) {
+  let failed = 0;
+  for (const f of files) {
+    const errs = check(readText(f));
+    const rel = path.relative(process.cwd(), path.resolve(f)).replace(/\\/g, '/');
+    if (errs.length) { failed++; process.stdout.write(`FAIL ${kind} ${rel} -> ${errs.join('\n  ')}\n`); } else process.stdout.write(`PASS ${kind} ${rel}\n`);
+  }
+  process.exitCode = failed ? 1 : 0;
+}
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  if (argv[0] === '--render') renderCli(argv.slice(1), checkRendered, 'render');
+  else if (argv[0] === '--podsec') renderCli(argv.slice(1), checkPodSecurity, 'podsec');
+  else main(argv);
+}
+module.exports = { findGitBash, isBashScript, checkBashFile, checkHelmValues, checkRendered, checkPodSecurity, checkOwnChart, checkFile, walk };

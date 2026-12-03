@@ -106,12 +106,19 @@ function clusterScriptFor(token) {
   return null;
 }
 
-// I10: Part 3 ships values for the upstream chart (part3-hindsight-ovh/README.md:7); F8: no values schema.
+// I10: the first Part 3 delivery, release "hindsight", is values-ovh.yaml on the upstream chart; F8: no values schema.
 const HINDSIGHT_CHART = Object.freeze({
   ref: 'oci://ghcr.io/vectorize-io/charts/hindsight',
   version: '1.3.0',
   release: 'hindsight',
-  valuesRe: /(^|\/)part3-hindsight-ovh\/[^/]+\.ya?ml$/i,
+  valuesRe: /(^|\/)part3-hindsight-ovh\/values-ovh\.ya?ml$/i,
+});
+// I10 (P3): Part 3's own chart, release "hindsight2". Checked with each ci/*-values.yaml and with these
+// install values kept outside the chart; every render must pass R1-R7 (I14, I16, I19, I21).
+const OWN_CHART = Object.freeze({
+  dir: 'part3-hindsight-ovh/chart/hindsight',
+  release: 'hindsight2',
+  values: Object.freeze(['part3-hindsight-ovh/values-hindsight2.yaml']),
 });
 const CACHE_DIR = path.join(PROJECT_DIR, '.cache', 'charts');
 
@@ -119,5 +126,5 @@ module.exports = {
   PROJECT_DIR, TARGETS, KUBECTL_MUTATING, KUBECTL_ROLLOUT_MUTATING, KUBECTL_LOCAL, HELM_MUTATING, HELM_LOCAL,
   SIZE_LIMIT_BYTES, isDumpOrCredentialPath, SECRET_PATTERNS, findSecret, SECRET_NAME_RE, isCredentialFile,
   normPath, isGuardrailPath, CLUSTER_SCRIPTS, READONLY_SCRIPTS, unclassifiedScripts, mutatingWordIn,
-  clusterScriptFor, HINDSIGHT_CHART, CACHE_DIR,
+  clusterScriptFor, HINDSIGHT_CHART, OWN_CHART, CACHE_DIR,
 };

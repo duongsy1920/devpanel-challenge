@@ -1,0 +1,27 @@
+# Fixture for tools/tests/chart.test.js: must FAIL the pod security check with R6 x4 (I21).
+# Two containers, only one hardened (so each of the three per-container settings is one short),
+# and no seccompProfile.
+---
+# Source: fixture/templates/postgresql-statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fixture-pg
+spec:
+  template:
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 999
+      containers:
+        - name: postgresql
+          image: pgvector/pgvector:0.8.0-pg17
+        - name: exporter
+          image: example/exporter:1.0.0
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
