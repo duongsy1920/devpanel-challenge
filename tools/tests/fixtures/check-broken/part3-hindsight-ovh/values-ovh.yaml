@@ -1,0 +1,3 @@
+# Fixture: broken YAML, so helm lint and helm template must fail (P2, I10).
+api:
+  replicas: [1

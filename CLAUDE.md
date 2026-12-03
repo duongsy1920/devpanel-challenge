@@ -1,6 +1,8 @@
-# DevPanel paid challenge: rules for the AI agent
+# DevPanel paid challenge: context for the AI agent
 
 Start of every session: if `HANDOFF.md` exists (local only, git-excluded), read it first; update it before the session ends.
+
+Hard rules, how each is enforced, and the platform facts they rest on (this file is context; those rules are checked by hooks, a git hook and tests): @INVARIANTS.md
 
 Three independent deliverables, one folder each, one branch + PR per part.
 
@@ -12,24 +14,24 @@ Three independent deliverables, one folder each, one branch + PR per part.
 
 ## Environment
 
-- Kubernetes: one OVH cluster (`ovh-mks`, shared with other DevPanel apps), two contexts in `~/.kube/config`:
-  - `kong@ovh-mks` (user `lb-operator`): namespace `ingress-kong` (Kong). Services, ConfigMaps, Secrets, and get/patch on Deployments; no cluster-scoped kinds.
-  - `prod@ovh-mks` (user `prod-deployer`): namespace `prod-2baf2cdd-9762-4a98-82e7-825cfcaf9bfa` (the challenge's apps and Hindsight). Deployments, StatefulSets, Services, Secrets, ConfigMaps, PVCs, Ingresses, NetworkPolicies, ServiceAccounts, Certificates; not KongPlugins.
-- DevPanel console: workspace `Sy-Challenge`. DevPanel CLI: `@devpanel/cli` (`devpanel upload`, `devpanel exec`), repo `devpanel/devpanel-node-cli` (private).
+- Kubernetes: one OVH cluster (`ovh-mks`), shared with other DevPanel apps. Two contexts (F6):
+  - `kong@ovh-mks` (user `lb-operator`), namespace `ingress-kong` (Kong): Services, ConfigMaps, Secrets, get/patch Deployments; no cluster-scoped kinds.
+  - `prod@ovh-mks` (user `prod-deployer`), namespace `prod-2baf2cdd-9762-4a98-82e7-825cfcaf9bfa` (the challenge's apps and Hindsight): Deployments, StatefulSets, Services, Secrets, ConfigMaps, PVCs, Ingresses, NetworkPolicies, ServiceAccounts, Certificates; not KongPlugins.
+- DevPanel console: workspace `Sy-Challenge`. CLI `@devpanel/cli`, repo `devpanel/devpanel-node-cli` (public, F2): `devpanel upload` moves data (F3); `devpanel exec` is not available yet (F1).
 - Local: DDEV for Part 1.
 
-## Never
+## How work is done
 
-- Never run a command that changes the cluster (`apply`, `create`, `delete`, `patch`, `scale`, `helm install/upgrade/rollback/uninstall`) without first stating the exact command and target context/namespace and getting the user's OK. The cluster is shared with other apps.
-- Never touch namespaces other than the two above.
-- Never print, log, commit or paste secrets: kubeconfig contents, tokens, API keys, DB passwords. Secrets go into Kubernetes Secrets or local files outside git.
-- Never commit database dumps of real sites.
-- Never claim something works without running its test.
+- Explain the requirement back before building; plan first; small commits on the part's branch.
+- Every part ships: README (install, usage, rollback), tests, a demo video of 5 minutes or less, an entry in `AI-NOTES.md`.
+- Before calling anything done, run `/verify` (`tools/check.ps1`) and show its output. Never claim something works without running its test.
+- Cluster changes: state the exact command, context and namespace, then wait for the user's OK (guard.js asks).
+- When the AI gets something wrong: a row in `AI-NOTES.md` (what it assumed, how it was caught, the fix), then fix the harness: a rule in `INVARIANTS.md`, or a check in guard.js, post-edit.js or check.ps1 with a test that fails first. Show that it now blocks the mistake.
 
-## Always
+## Windows footguns
 
-- Check the context before any cluster command: `kubectl config current-context`, or pass `--context` explicitly.
-- Plan first, then implement in small commits on the part's branch.
-- Every part ships: README (install, usage, rollback), tests, a ≤5-minute demo video, and an entry in `AI-NOTES.md`.
-- When the AI gets something wrong, record it in `AI-NOTES.md` (what it assumed, how it was caught, the fix).
+- `bash` on PATH is WSL. Scripts and checks run Git Bash (`tools/lib/checks.js` finds it next to git.exe).
+- Windows PowerShell 5.1: a bare `--` argument is swallowed (quote it: `'--'`, AI-NOTES #17); native stderr under `$ErrorActionPreference = 'Stop'` becomes a terminating error.
+- On Windows a pathspec commit (`git commit -- <paths>`) drops the executable bit (AI-NOTES #6): stage with `git add --chmod=+x`, commit what is staged.
 - Bash scripts use LF line endings (`.gitattributes`).
+- Git Bash rewrites native-program arguments that look like path lists (`git show origin/main:a/b` becomes `origin\main;a\b`): prefix that one command with `MSYS_NO_PATHCONV=1`.

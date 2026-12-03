@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Read(~/.kube/**)",
+      "Read(**/kubeconfig*)",
+      "Read(**/.env)",
+      "Read(**/*.env)",
+      "Read(~/.devpanel/**)",
+      "Bash(kubectl config view --raw*)",
+      "PowerShell(kubectl config view --raw*)",
+      "Bash(kubectl get secret* -o *)",
+      "PowerShell(kubectl get secret* -o *)",
+      "Bash(kubectl * get secret* -o *)",
+      "PowerShell(kubectl * get secret* -o *)",
+      "Bash(git add *.sql*)",
+      "PowerShell(git add *.sql*)",
+      "Bash(git add *.tgz*)",
+      "PowerShell(git add *.tgz*)",
+      "Bash(git add *.devpanel/dumps*)",
+      "PowerShell(git add *.devpanel/dumps*)",
+      "Bash(git commit *--no-verify*)",
+      "PowerShell(git commit *--no-verify*)",
+      "Bash(devpanel exec*)",
+      "PowerShell(devpanel exec*)"
+    ],
+    "ask": [
+      "Bash(kubectl apply *)",
+      "PowerShell(kubectl apply *)",
+      "Bash(kubectl * apply *)",
+      "PowerShell(kubectl * apply *)",
+      "Bash(kubectl create *)",
+      "PowerShell(kubectl create *)",
+      "Bash(kubectl * create *)",
+      "PowerShell(kubectl * create *)",
+      "Bash(kubectl delete *)",
+      "PowerShell(kubectl delete *)",
+      "Bash(kubectl * delete *)",
+      "PowerShell(kubectl * delete *)",
+      "Bash(kubectl patch *)",
+      "PowerShell(kubectl patch *)",
+      "Bash(kubectl * patch *)",
+      "PowerShell(kubectl * patch *)",
+      "Bash(kubectl scale *)",
+      "PowerShell(kubectl scale *)",
+      "Bash(kubectl * scale *)",
+      "PowerShell(kubectl * scale *)",
+      "Bash(helm install *)",
+      "PowerShell(helm install *)",
+      "Bash(helm * install *)",
+      "PowerShell(helm * install *)",
+      "Bash(helm upgrade *)",
+      "PowerShell(helm upgrade *)",
+      "Bash(helm * upgrade *)",
+      "PowerShell(helm * upgrade *)",
+      "Bash(helm rollback *)",
+      "PowerShell(helm rollback *)",
+      "Bash(helm * rollback *)",
+      "PowerShell(helm * rollback *)",
+      "Bash(helm uninstall *)",
+      "PowerShell(helm uninstall *)",
+      "Bash(helm * uninstall *)",
+      "PowerShell(helm * uninstall *)",
+      "Bash(git push --force*)",
+      "PowerShell(git push --force*)",
+      "Bash(git push -f*)",
+      "PowerShell(git push -f*)",
+      "Bash(git push * --force*)",
+      "PowerShell(git push * --force*)",
+      "Bash(git push * -f*)",
+      "PowerShell(git push * -f*)",
+      "Bash(git add -f *)",
+      "PowerShell(git add -f *)",
+      "Bash(git add --force *)",
+      "PowerShell(git add --force *)",
+      "Bash(devpanel upload*)",
+      "PowerShell(devpanel upload*)",
+      "Bash(ddev devpanel-push --data*)",
+      "PowerShell(ddev devpanel-push --data*)",
+      "Bash(ddev devpanel-push --replace*)",
+      "PowerShell(ddev devpanel-push --replace*)",
+      "Bash(curl *console.devpanel.com/webhooks*)",
+      "PowerShell(curl *console.devpanel.com/webhooks*)",
+      "Edit(/.claude/**)",
+      "Edit(/.githooks/**)",
+      "Edit(/tools/**)",
+      "Edit(/INVARIANTS.md)",
+      "Edit(/CLAUDE.md)",
+      "Edit(~/.claude/settings*.json)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.js"],
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/post-edit.js"],
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
