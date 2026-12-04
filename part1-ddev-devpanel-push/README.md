@@ -10,9 +10,7 @@ ddev devpanel-push --data      # load this site's database and files into the ap
 ddev devpanel-push --replace   # back up the app's database, then replace its database and files
 ```
 
-Step-by-step guide: [INSTALL.md](INSTALL.md). The `v0.1.0` tag of
-[duongsy1920/ddev-devpanel-push](https://github.com/duongsy1920/ddev-devpanel-push) is the earlier
-version, which committed the data to git; this folder replaces it.
+Step-by-step guide: [INSTALL.md](INSTALL.md).
 
 ## How it works
 

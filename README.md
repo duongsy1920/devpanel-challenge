@@ -24,9 +24,6 @@ INVARIANTS.md               hard rules and what enforces each; platform facts wi
 tools/                      check.ps1, the single verify entry point, and the harness tests
 ```
 
-`v0.1.0` of the add-on, the earlier version that carried the data in git, is published as
-github.com/duongsy1920/ddev-devpanel-push.
-
 ## How the work was done
 
 Each part followed the same loop: read the brief and the real system first (DevPanel console,

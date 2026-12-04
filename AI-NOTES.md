@@ -122,13 +122,18 @@ flowchart LR
 
 **Part 3: found by reading the chart, not by a failure.** Before installing, the chart's templates showed that its bundled PostgreSQL writes the password in plain text into the StatefulSet and the database URL. The first delivery turned it off and declared the same pgvector database through `extraObjects`, with the password from the Secret. Writing our own chart (`part3-hindsight-ovh/chart/hindsight`) then showed two more problems the values file could not fix: the upstream chart loads the whole Secret with `envFrom` into the API and the control plane (the UI pod gets the LLM key and the database password), and service links (#30). The render check (INVARIANTS I16, I19) now fails all of them, on the upstream render as well.
 
-**Part 1: two versions.** Rows 1–9 were found while building a first, longer version of the add-on
-(still in this repo's history). The submitted folder is the shorter version used in the demo video,
-published as `duongsy1920/ddev-devpanel-push` v0.1.0. Every fix above is in it: Mutagen sync,
-`.devpanel/dumps/*.tgz`, the Drupal `.devpanel` kit with Composer, the private MySQL option file with
-`disable-ssl-verify-server-cert`, the backup before `--replace-remote`, the hash salt and trusted host,
-and the printed PHP version and web root. What it leaves out are the first version's extra options
-(`--dry-run`, `--no-push`, `--skip-db`, `--skip-files`, `--allow-dirty`, `--no-kit`, `--branch`,
-`--max-mb`, `--old-host`, `--files-dir`) and its dump size check, to keep the demoed command simple.
+**Part 1: three versions.** Rows 1–9 were found while building a first, longer version of the add-on
+(still in this repo's history). The shorter version, used in the first demo video, committed the
+database and files to git. After the 30 Nov review the submitted folder was rebuilt so that git
+carries code only (row 19): `--data` and `--replace` send the dumps with `devpanel upload`, and one
+Command webhook call runs the importer on the app.
+What rows 1–9 fixed is still in it: Mutagen sync, the Drupal `.devpanel` kit with Composer, the private
+MySQL option file with `disable-ssl-verify-server-cert` (now in the importer and `dp-restore.sh`), the
+hash salt and trusted host, and the printed PHP version and web root. The `.devpanel/dumps` path of
+rows 2–3 is gone: the add-on stops tracking it in a repository an older version pushed. The backup
+before `--replace-remote` became the importer's backup of the database and the files before a
+`--replace`, undone with one command (rows 25 and 28). The first version's extra options (`--dry-run`,
+`--no-push`, `--skip-db`, `--skip-files`, `--allow-dirty`, `--no-kit`, `--branch`, `--max-mb`,
+`--old-host`, `--files-dir`) are still left out, to keep the command simple.
 
 </details>
